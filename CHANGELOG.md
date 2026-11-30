@@ -43,6 +43,12 @@ existing release or asset.
   terminal.
 - `.github/workflows/ci.yml` runs the engine, CLI and WebAssembly crate
   tests on Ubuntu and macOS for every push and pull request.
+- Documentation in `cli/docs/` (architecture, testing, limits, lessons),
+  contributing, security and conduct guides, and issue and pull request
+  templates in `.github/`. Tests check that every relative link in the
+  README and these docs resolves, that the Commands table matches
+  `riscvsim --help`, and that `cli/docs/limits.md` matches the engine's
+  limits and translation subsets.
 
 ### Changed
 - `--version` and `--help` say the translators handle a documented subset

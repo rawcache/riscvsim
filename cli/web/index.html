@@ -3,12 +3,12 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>RISC-V Pipeline Simulator | StudyRISC-V</title>
+<title>Simulator | studyriscv</title>
 <meta
   name="description"
   content="Watch RISC-V assembly run through a real 5-stage pipeline, cycle by cycle: forwarding paths, load-use stalls, and branch prediction, visualized in the browser."
 />
-<meta property="og:title" content="RISC-V Pipeline Simulator | StudyRISC-V" />
+<meta property="og:title" content="Simulator | studyriscv" />
 <meta property="og:description" content="Watch RISC-V assembly run through a real 5-stage pipeline: forwarding, stalls, and branch mispredictions, cycle by cycle." />
 <meta property="og:image" content="https://studyriscv.com/og-image.png" />
 <meta property="og:url" content="https://studyriscv.com/simulator/" />
@@ -24,17 +24,17 @@
     }
   })();
 </script>
-<script>
-  (() => {
+<script data-theme-boot>
+  (function () {
+    var d = document.documentElement, pref = "system", dark = false;
     try {
-      const param = new URLSearchParams(window.location.search).get("theme");
-      const stored = window.localStorage.getItem("studyriscv-theme");
-      const prefer = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-      document.documentElement.dataset.theme =
-        (param === "light" || param === "dark" ? param : null) || stored || prefer;
-    } catch {
-      /* fall back to default theme */
-    }
+      var q = new URLSearchParams(window.location.search).get("theme");
+      pref = q === "light" || q === "dark" ? q : (window.localStorage.getItem("studyriscv-theme") || window.localStorage.getItem("sriscv-theme") || "system");
+    } catch (e) { /* storage unavailable: follow the system */ }
+    if (pref !== "light" && pref !== "dark") pref = "system";
+    try { dark = window.matchMedia("(prefers-color-scheme: dark)").matches; } catch (e) { /* no matchMedia */ }
+    d.setAttribute("data-theme-pref", pref);
+    d.setAttribute("data-theme", pref === "system" ? (dark ? "dark" : "light") : pref);
   })();
 </script>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3" />
@@ -58,7 +58,7 @@
        per theme the same way --accent-green already is (term-red darkened
        for the white canvas, term-yellow darkened to the stall-chip value) */
     --code-green: var(--term-green);
-    --code-red: #c2352c;
+    --code-red: #b3261e;
     --code-yellow: #9a7413;
 
     /* change highlight + listing marker; error line tint */
@@ -1591,7 +1591,7 @@
 
   /* The nav is injected by script after first paint; reserve its 64px so the
      simulator does not jump down when it arrives (was CLS 0.26). */
-  #site-nav:empty { display: block; min-height: 64px; }
+  #site-nav:empty { display: block; min-height: 56px; }
   /* Same for the register grid: 16 rows of 12.5px x 1.9 before script fills it. */
   .regs-grid:empty { min-height: calc(16 * 1.9 * 12.5px); }
 
@@ -1759,7 +1759,9 @@
   <div id="site-nav"></div>
   <script type="module">
     import { initNav } from "/src/nav.ts";
+    import { initGate } from "/src/gate.ts";
     initNav({ activePage: "simulator" });
+    initGate();
   </script>
 
   <main class="sim-main">

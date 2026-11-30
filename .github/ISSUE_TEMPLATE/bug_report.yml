@@ -1,0 +1,45 @@
+name: Terminal tool bug
+description: riscvsim printed something wrong, crashed, or did not do what its help says.
+labels: ["bug", "cli"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting this. For a security problem, please do not use this form; see SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `riscvsim --version`.
+      placeholder: riscvsim 0.2.0 · RV32IM and RV64IM · ...
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and terminal
+      placeholder: macOS 15 arm64, Terminal.app
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command you ran
+      description: The exact command, and the program or source file if it is short (or a smaller one that shows the problem).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Paste the output as text (`riscvsim ... 2>&1 | cat` removes color) and the exit code (`echo $?`).
+      render: text
+    validations:
+      required: true

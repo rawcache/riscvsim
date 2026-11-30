@@ -1,0 +1,42 @@
+name: Lesson or website problem
+description: A lesson explains something wrongly or unclearly, or a page on studyriscv.com does not work.
+labels: ["lessons-and-site"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This tracker is also where problems with studyriscv.com are reported, including the course pages and the browser simulator.
+  - type: input
+    id: where
+    attributes:
+      label: Page or lesson
+      description: A page address on studyriscv.com, or a lesson such as `riscvsim demo 2` and the cycle number.
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and system
+      description: For website problems. For a terminal lesson, the `riscvsim --version` output.
+      placeholder: Firefox 133 on Linux
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: What you did, in order.
+      placeholder: |
+        1. Opened ...
+        2. Clicked ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: If an explanation is wrong, what should it say?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead

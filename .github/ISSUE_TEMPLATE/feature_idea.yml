@@ -1,0 +1,27 @@
+name: Feature idea
+description: Suggest a lesson, a command, a flag or a supported construct.
+labels: ["idea"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task or the thing you want to understand, not only the feature.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How it could work, with an example command or output if you have one.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do today
+      description: Workarounds or other tools you use for this.
+  - type: markdown
+    attributes:
+      value: |
+        The current limits, including the translation subsets, are listed in cli/docs/limits.md.

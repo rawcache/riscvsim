@@ -59,7 +59,7 @@ fn first_ten_seconds_block_is_the_real_demo_output() {
 fn title_names_the_tool_and_its_home() {
     let Some(text) = readme() else { return };
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    assert_eq!(lines.next(), Some("# riscvsim"));
+    assert_eq!(lines.next(), Some("<h1 align=\"center\">riscvsim</h1>"));
     let second = lines.next().unwrap_or_default();
     assert!(second.contains("StudyRISC-V") && second.contains("studyriscv.com"), "{second}");
 }
@@ -134,4 +134,178 @@ fn implementation_numbers_match_the_engine() {
     mentions(&section, &format!("throws away the {penalty} instructions fetched behind"));
     mentions(&section, &format!("a {penalty}-cycle penalty"));
     mentions(&section, "Five stages: IF, ID, EX, MEM, WB");
+}
+
+/// The repository root, when this checkout has the published layout
+/// (sim-engine/, cli/ and rust-core/ side by side).
+fn repo_root() -> Option<PathBuf> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let full = ["sim-engine", "cli", "rust-core"].iter().all(|d| root.join(d).is_dir());
+    if full {
+        Some(root)
+    } else {
+        eprintln!("note: not the full repository layout; skipping the link checks");
+        None
+    }
+}
+
+/// Link targets in markdown `](target)` and HTML `href="target"` / `src="target"`.
+fn link_targets(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("](") {
+        let after = &rest[at + 2..];
+        if let Some(end) = after.find(')') {
+            out.push(after[..end].to_string());
+        }
+        rest = &rest[at + 2..];
+    }
+    for attr in ["href=\"", "src=\""] {
+        let mut rest = text;
+        while let Some(at) = rest.find(attr) {
+            let after = &rest[at + attr.len()..];
+            if let Some(end) = after.find('"') {
+                out.push(after[..end].to_string());
+            }
+            rest = &rest[at + attr.len()..];
+        }
+    }
+    out
+}
+
+/// Pages GitHub serves for every repository; they are not files in it.
+const GITHUB_ROUTES: &[&str] = &["../../releases", "../../actions/workflows/ci.yml", "../../actions/workflows/ci.yml/badge.svg"];
+
+/// Every relative link in `file` (relative to the repo root) must exist.
+fn check_links(root: &std::path::Path, file: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(root.join(file)).unwrap_or_else(|_| panic!("read {file}"));
+    let base = root.join(file).parent().unwrap().to_path_buf();
+    let mut broken = Vec::new();
+    for target in link_targets(&text) {
+        if target.starts_with("http://") || target.starts_with("https://") || target.starts_with('#') || target.is_empty() {
+            continue;
+        }
+        assert!(!target.starts_with('/'), "{file}: links must be relative: {target}");
+        if target.starts_with("../../") && base == root {
+            assert!(GITHUB_ROUTES.contains(&target.as_str()), "{file}: unknown GitHub route {target}");
+            continue;
+        }
+        let path = target.split('#').next().unwrap();
+        if !base.join(path).exists() {
+            broken.push(format!("{file}: {target}"));
+        }
+    }
+    broken
+}
+
+#[test]
+fn every_relative_link_in_the_readme_and_docs_resolves() {
+    let Some(root) = repo_root() else { return };
+    if !root.join("README.md").is_file() {
+        return;
+    }
+    let mut files = vec!["README.md".to_string()];
+    for dir in ["cli/docs", ".github"] {
+        if let Ok(entries) = std::fs::read_dir(root.join(dir)) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.ends_with(".md") {
+                    files.push(format!("{dir}/{name}"));
+                }
+            }
+        }
+    }
+    let broken: Vec<String> = files.iter().flat_map(|f| check_links(&root, f)).collect();
+    assert!(broken.is_empty(), "broken relative links:\n{}", broken.join("\n"));
+    assert!(link_targets(&std::fs::read_to_string(root.join("README.md")).unwrap()).len() > 10);
+}
+
+#[test]
+fn every_command_in_the_table_is_in_help() {
+    let Some(text) = readme() else { return };
+    let at = text.find("## Commands").expect("a Commands section");
+    let table: Vec<&str> = text[at..].lines().skip_while(|l| !l.starts_with('|')).take_while(|l| l.starts_with('|')).collect();
+    let help = Command::new(env!("CARGO_BIN_EXE_riscvsim"))
+        .arg("--help")
+        .env("RISCVSIM_NO_UPDATE_CHECK", "1")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run riscvsim --help");
+    let help = String::from_utf8(help.stdout).unwrap();
+    let mut seen = 0;
+    for row in table.iter().skip(2) {
+        let cell = row.split('|').nth(1).unwrap().trim();
+        if cell == "*(none)*" {
+            continue;
+        }
+        let cmd = cell.trim_matches('`');
+        let name = cmd.split_whitespace().next().unwrap();
+        assert!(help.lines().any(|l| l.trim_start().starts_with(&format!("{name} "))), "`{name}` is not in riscvsim --help");
+        if let Some(flag) = cmd.split_whitespace().nth(1) {
+            let sub = Command::new(env!("CARGO_BIN_EXE_riscvsim"))
+                .args([name, "--help"])
+                .env("RISCVSIM_NO_UPDATE_CHECK", "1")
+                .env("NO_COLOR", "1")
+                .output()
+                .expect("command help");
+            let sub = String::from_utf8_lossy(&sub.stdout).to_string() + &String::from_utf8_lossy(&sub.stderr);
+            assert!(sub.contains(flag), "`{name} --help` does not mention {flag}");
+        }
+        seen += 1;
+    }
+    assert!(seen >= 7, "expected the Commands table, found {seen} rows");
+}
+
+#[test]
+fn tui_screen_is_the_captured_asset() {
+    let Some(root) = repo_root() else { return };
+    let Some(text) = readme() else { return };
+    let Ok(asset) = std::fs::read_to_string(root.join(".github/assets/tui-100x30.txt")) else {
+        eprintln!("note: no tui capture; skipping");
+        return;
+    };
+    let shown = block_after(&text, "### The interactive simulator");
+    assert_eq!(shown.trim_end(), asset.trim_end(), "README tui block differs from .github/assets/tui-100x30.txt");
+    assert!(asset.lines().all(|l| l.chars().count() <= 100), "the capture is 100 columns wide");
+    assert!(asset.contains("riscvsim v") && asset.contains("EX/MEM"));
+}
+
+#[test]
+fn limits_doc_lists_the_engine_constants_and_subsets() {
+    let Some(root) = repo_root() else { return };
+    let Ok(doc) = std::fs::read_to_string(root.join("cli/docs/limits.md")) else {
+        eprintln!("note: no cli/docs/limits.md; skipping");
+        return;
+    };
+    use sim_engine::limits::*;
+    use sim_engine::{
+        CPP_SUBSET_SUPPORTED, CPP_SUBSET_UNSUPPORTED, C_SUBSET_SUPPORTED, C_SUBSET_UNSUPPORTED, RUST_SUBSET_SUPPORTED,
+        RUST_SUBSET_UNSUPPORTED,
+    };
+    for (name, value) in [
+        ("MAX_SOURCE_BYTES", MAX_SOURCE_BYTES),
+        ("MAX_LINE_LENGTH", MAX_LINE_LENGTH),
+        ("MAX_NESTING_DEPTH", MAX_NESTING_DEPTH),
+        ("MAX_STRUCT_BYTES", MAX_STRUCT_BYTES),
+        ("MAX_LABELS", MAX_LABELS),
+        ("MAX_STRING_LITERAL_BYTES", MAX_STRING_LITERAL_BYTES),
+        ("MAX_INSTRUCTIONS", MAX_INSTRUCTIONS),
+        ("MAX_DATA_BYTES", MAX_DATA_BYTES),
+    ] {
+        let row = format!("| `{name}` | {value} |");
+        assert!(doc.contains(&row), "limits.md should have the row: {row}");
+    }
+    for list in [
+        C_SUBSET_SUPPORTED,
+        C_SUBSET_UNSUPPORTED,
+        CPP_SUBSET_SUPPORTED,
+        CPP_SUBSET_UNSUPPORTED,
+        RUST_SUBSET_SUPPORTED,
+        RUST_SUBSET_UNSUPPORTED,
+    ] {
+        for item in list.split(" · ") {
+            let line = format!("- {}", item.trim());
+            assert!(doc.lines().any(|l| l == line), "limits.md should list: {line}");
+        }
+    }
 }
