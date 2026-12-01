@@ -10,3 +10,7 @@ path = "src/lib.rs"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
+
+[dev-dependencies]
+# Test-only: pipeline snapshot golden/parity tests compare serialized JSON.
+serde_json = "1.0"

@@ -187,6 +187,8 @@ pub fn widen(s: p32::Snapshot) -> p64::Snapshot {
                 pc: st.pc.map(u64::from),
                 line: st.line,
                 detail: st.detail,
+                // Latch contents are not widened here yet (the CLI does not show them).
+                latch: None,
             })
             .collect(),
         view: CycleView {

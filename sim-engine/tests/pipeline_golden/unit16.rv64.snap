@@ -1,0 +1,6 @@
+1 02d61c901412a719
+2 9334da1810b2d0f5
+3 c9413fc2f782d8f7
+4 7cecd0226405fb31
+5 fbc369bec680e8f5
+final {"cycle":5,"pc":8,"halted":true,"halt":{"kind":"error","message":"line 2: memory access out of bounds: address 0x20000000"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"normal","text":"lw x2, 0(x1)","pc":4,"line":2,"detail":null},{"name":"WB","state":"normal","text":"lui ra, 0x20000","pc":0,"line":1,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[{"reg":1,"name":"ra","before":0,"after":536870912}]},"registers":[0,536870912,2147483632,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":5,"instructions":1,"stalls":0,"flushes":0,"branches":0,"mispredictions":0},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"lui ra, 0x20000  x1: 0 -> 536870912"},{"seq":1,"cycle":5,"kind":"error","text":"✗ line 2: memory access out of bounds: address 0x20000000"}],"can_step_back":true}

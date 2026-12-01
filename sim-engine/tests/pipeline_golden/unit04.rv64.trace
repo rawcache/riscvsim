@@ -1,0 +1,22 @@
+1 pc=4 halted=false cyc=1 ins=0 stall=0 flush=0 br=0 mis=0 regs=99d9303bdfd36206 mem=03b18c35670a89c5
+2 pc=8 halted=false cyc=2 ins=0 stall=0 flush=0 br=0 mis=0 regs=99d9303bdfd36206 mem=03b18c35670a89c5
+3 pc=c halted=false cyc=3 ins=0 stall=0 flush=0 br=0 mis=0 regs=99d9303bdfd36206 mem=03b18c35670a89c5
+4 pc=10 halted=false cyc=4 ins=0 stall=0 flush=0 br=0 mis=0 regs=99d9303bdfd36206 mem=03b18c35670a89c5
+5 pc=14 halted=false cyc=5 ins=1 stall=0 flush=0 br=0 mis=0 regs=0b49bf668a945765 mem=03b18c35670a89c5
+6 pc=18 halted=false cyc=6 ins=2 stall=0 flush=0 br=0 mis=0 regs=99843466ae4af506 mem=03b18c35670a89c5
+7 pc=8 halted=false cyc=7 ins=3 stall=0 flush=1 br=1 mis=1 regs=5f395769f7d5f0c7 mem=03b18c35670a89c5
+8 pc=c halted=false cyc=8 ins=4 stall=0 flush=1 br=1 mis=1 regs=95487f719f9f3726 mem=03b18c35670a89c5
+9 pc=10 halted=false cyc=9 ins=5 stall=0 flush=1 br=1 mis=1 regs=95487f719f9f3726 mem=03b18c35670a89c5
+10 pc=8 halted=false cyc=10 ins=5 stall=0 flush=1 br=1 mis=1 regs=95487f719f9f3726 mem=03b18c35670a89c5
+11 pc=c halted=false cyc=11 ins=5 stall=0 flush=1 br=1 mis=1 regs=95487f719f9f3726 mem=03b18c35670a89c5
+12 pc=10 halted=false cyc=12 ins=6 stall=0 flush=1 br=2 mis=1 regs=cf935c6e56143b65 mem=03b18c35670a89c5
+13 pc=8 halted=false cyc=13 ins=7 stall=0 flush=1 br=2 mis=1 regs=a1fb9e50cba270c6 mem=03b18c35670a89c5
+14 pc=c halted=false cyc=14 ins=8 stall=0 flush=1 br=2 mis=1 regs=a1fb9e50cba270c6 mem=03b18c35670a89c5
+15 pc=14 halted=false cyc=15 ins=9 stall=0 flush=3 br=3 mis=2 regs=67b0c154152d6c87 mem=03b18c35670a89c5
+16 pc=18 halted=false cyc=16 ins=10 stall=0 flush=3 br=3 mis=2 regs=9dbfe95bbcf6b2e6 mem=03b18c35670a89c5
+17 pc=18 halted=false cyc=17 ins=11 stall=0 flush=3 br=3 mis=2 regs=9dbfe95bbcf6b2e6 mem=03b18c35670a89c5
+18 pc=18 halted=false cyc=18 ins=11 stall=0 flush=3 br=3 mis=2 regs=9dbfe95bbcf6b2e6 mem=03b18c35670a89c5
+19 pc=18 halted=false cyc=19 ins=11 stall=0 flush=3 br=3 mis=2 regs=9dbfe95bbcf6b2e6 mem=03b18c35670a89c5
+20 pc=18 halted=true cyc=20 ins=12 stall=0 flush=3 br=3 mis=2 regs=0d3fe45af87aa965 mem=03b18c35670a89c5
+final regs=[0, 0, 3, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+final data=b93a0c83ce3b6325 stack=0f7fd138c1db79c5

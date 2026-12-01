@@ -13,6 +13,7 @@ existing release or asset.
 ## [Unreleased]
 
 ### Added
+- Pipeline snapshots now include per-stage latch contents
 - `riscvsim demo`: a six-lesson course on the pipeline (first instructions,
   waiting for memory, forwarding, wrong branch guesses, loops, 64-bit
   values). Interactive on a terminal, plain text when piped; `--list` shows

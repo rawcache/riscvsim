@@ -1,0 +1,9 @@
+1 8b02bbead51d0439
+2 b6a8088c27192b46
+3 4a1f77ecad40a07c
+4 707d632b75c19671
+5 31144639c939c798
+6 31917f6dfda6f796
+7 35622853bd8dc828
+8 459a31f678ea9715
+final {"cycle":8,"pc":16,"halted":true,"halt":{"kind":"complete","message":"program complete"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"WB","state":"normal","text":"lwu x3, 0(x1)","pc":12,"line":6,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[{"reg":3,"name":"gp","before":0,"after":2147483648}]},"registers":[0,268435456,18446744071562067968,2147483648,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":8,"instructions":4,"stalls":0,"flushes":0,"branches":0,"mispredictions":0},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"lui ra, 0x10000  x1: 0 -> 268435456"},{"seq":1,"cycle":6,"kind":"instr","text":"addi ra, ra, 0  x1: 268435456 -> 268435456"},{"seq":2,"cycle":7,"kind":"instr","text":"lw x2, 0(x1)  x2: 2147483632 -> -2147483648"},{"seq":3,"cycle":8,"kind":"instr","text":"lwu x3, 0(x1)  x3: 0 -> 2147483648"},{"seq":4,"cycle":8,"kind":"success","text":"✓ program complete"}],"can_step_back":true}

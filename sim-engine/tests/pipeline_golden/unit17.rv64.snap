@@ -1,0 +1,7 @@
+1 1c8c36ed6a04dba6
+2 50fbdf2c0bb65806
+3 2dbde7bc418d118c
+4 e0ab5023b8829654
+5 d8ceb3c68a139cf5
+6 04099abd623ce6ce
+final {"cycle":6,"pc":12,"halted":true,"halt":{"kind":"error","message":"line 2: misaligned load: address 0x10000001 (requires 4-byte alignment)"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"normal","text":"lw x2, 1(x1)","pc":8,"line":2,"detail":null},{"name":"WB","state":"normal","text":"addi ra, ra, 0","pc":4,"line":1,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[{"reg":1,"name":"ra","before":268435456,"after":268435456}]},"registers":[0,268435456,2147483632,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":6,"instructions":2,"stalls":0,"flushes":0,"branches":0,"mispredictions":0},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"lui ra, 0x10000  x1: 0 -> 268435456"},{"seq":1,"cycle":6,"kind":"instr","text":"addi ra, ra, 0  x1: 268435456 -> 268435456"},{"seq":2,"cycle":6,"kind":"error","text":"✗ line 2: misaligned load: address 0x10000001 (requires 4-byte alignment)"}],"can_step_back":true}

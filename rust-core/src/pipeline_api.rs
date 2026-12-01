@@ -5,9 +5,9 @@
 //! /simulator/ page and the `riscvsim` CLI both run on sim-engine, so the
 //! browser and terminal execute the exact same pipeline.
 
-use sim_engine::pipeline64::{HaltInfo, LogLine, StageState, Stats};
+use sim_engine::pipeline64::{HaltInfo, LogLine, MemAccess, StageLatch, StageState, Stats};
 use sim_engine::{
-    assemble, assemble64, AsmError64, Pipeline, Pipeline64, Snapshot64, DEFAULT_MAX_CYCLES,
+    assemble, assemble64, AsmError64, Op64, Pipeline, Pipeline64, Snapshot64, DEFAULT_MAX_CYCLES,
 };
 use wasm_bindgen::prelude::*;
 
@@ -226,6 +226,88 @@ struct JsStage64 {
     pc: Option<String>,
     line: Option<usize>,
     detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latch: Option<JsLatch64>,
+}
+
+/// `StageLatch` with the same field names; every 64-bit value (register
+/// values, immediates, operands, results, addresses, data) is a hex string.
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum JsLatch64 {
+    Id {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rs1: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rs1_value: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rs2: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rs2_value: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        imm: Option<String>,
+    },
+    Ex {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        operand_a: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        operand_b: Option<String>,
+        alu_op: Op64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        taken: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+    },
+    Mem {
+        access: MemAccess,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        address: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        size: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        data: Option<String>,
+    },
+    Wb {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rd: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+    },
+}
+
+impl From<&StageLatch> for JsLatch64 {
+    fn from(l: &StageLatch) -> Self {
+        let h = |v: Option<u64>| v.map(hex64);
+        match *l {
+            StageLatch::Id(l) => JsLatch64::Id {
+                rs1: l.rs1,
+                rs1_value: h(l.rs1_value),
+                rs2: l.rs2,
+                rs2_value: h(l.rs2_value),
+                imm: h(l.imm.map(|i| i as u64)),
+            },
+            StageLatch::Ex(l) => JsLatch64::Ex {
+                operand_a: h(l.operand_a),
+                operand_b: h(l.operand_b),
+                alu_op: l.alu_op,
+                result: h(l.result),
+                taken: l.taken,
+                target: h(l.target),
+            },
+            StageLatch::Mem(l) => JsLatch64::Mem {
+                access: l.access,
+                address: h(l.address),
+                size: l.size,
+                data: h(l.data),
+            },
+            StageLatch::Wb(l) => JsLatch64::Wb {
+                rd: l.rd,
+                value: h(l.value),
+            },
+        }
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -304,6 +386,7 @@ impl From<&Snapshot64> for JsSnapshot64 {
                     pc: st.pc.map(hex64),
                     line: st.line,
                     detail: st.detail.clone(),
+                    latch: st.latch.as_ref().map(JsLatch64::from),
                 })
                 .collect(),
             view: JsCycleView64 {
@@ -415,6 +498,103 @@ mod tests {
         assert_eq!(js.registers[0], "0x0000000000000000");
         assert!(js.registers.iter().all(|r| r.len() == 18));
         assert_eq!(js.pc.len(), 18);
+    }
+
+    /// Strip every `,"latch":{...}` member (always the last member of a
+    /// stage object) from serialized JSON.
+    fn strip_latch(json: &str) -> String {
+        let mut out = String::new();
+        let mut rest = json;
+        while let Some(pos) = rest.find(",\"latch\":{") {
+            out.push_str(&rest[..pos]);
+            let obj = &rest[pos + 9..];
+            let mut depth = 0;
+            let end = obj
+                .char_indices()
+                .find_map(|(i, c)| {
+                    depth += (c == '{') as i32 - (c == '}') as i32;
+                    (depth == 0).then_some(i + 1)
+                })
+                .unwrap();
+            rest = &obj[end..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Serializer parity: with `latch` removed, the RV64 JS snapshot is
+    /// byte-identical to what it was before latches existed (a snapshot whose
+    /// latches are cleared serializes exactly as the pre-latch struct did,
+    /// since `latch` is skipped when None). Covers every RV64 corpus program.
+    #[test]
+    fn js64_snapshot_minus_latch_is_unchanged() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../sim-engine/tests/pipeline_corpus");
+        let mut programs = 0;
+        let mut saw_latch = false;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if !path.to_string_lossy().ends_with(".rv64.s") {
+                continue;
+            }
+            let Ok(program) = assemble64(&std::fs::read_to_string(&path).unwrap()) else {
+                continue;
+            };
+            programs += 1;
+            let mut p = Pipeline64::new(program);
+            while !p.halted() && p.stats().cycles < 3_000 {
+                p.step_cycle();
+                let snap = p.snapshot();
+                let with = serde_json::to_string(&JsSnapshot64::from(&snap)).unwrap();
+                let mut cleared = snap.clone();
+                cleared.stages.iter_mut().for_each(|s| s.latch = None);
+                let without = serde_json::to_string(&JsSnapshot64::from(&cleared)).unwrap();
+                saw_latch |= with != without;
+                assert_eq!(strip_latch(&with), without, "{}", path.display());
+            }
+        }
+        assert!(programs >= 20 && saw_latch);
+    }
+
+    #[test]
+    fn js64_latch_values_are_hex_strings_above_2_pow_32() {
+        let program = assemble64(
+            ".data\nv: .dword 0\n.text\nla x2, v\nli x5, 0x123456789\nnop\nnop\nnop\n\
+             add x6, x5, x5\nsd x6, 0(x2)\nld x7, 0(x2)\naddi x8, x0, -2\n",
+        )
+        .unwrap();
+        let mut p = Pipeline64::new(program);
+        let mut seen = std::collections::BTreeMap::new();
+        while !p.halted() {
+            p.step_cycle();
+            let js = serde_json::to_value(JsSnapshot64::from(&p.snapshot())).unwrap();
+            for st in js["stages"].as_array().unwrap() {
+                let text = st["text"].as_str().unwrap_or("").to_string();
+                if let Some(l) = st.get("latch") {
+                    seen.insert((st["name"].as_str().unwrap().to_string(), text), l.clone());
+                }
+            }
+        }
+        let get = |stage: &str, text: &str| seen[&(stage.to_string(), text.to_string())].clone();
+        let ex = get("EX", "add x6, x5, x5");
+        assert_eq!(ex["kind"], "ex");
+        assert_eq!(ex["operand_a"], "0x0000000123456789");
+        assert_eq!(ex["operand_b"], "0x0000000123456789");
+        assert_eq!(ex["result"], "0x00000002468acf12");
+        assert_eq!(ex["alu_op"], "add");
+        let id = get("ID", "add x6, x5, x5");
+        assert_eq!(id["rs1"], 5);
+        assert_eq!(id["rs1_value"], "0x0000000123456789");
+        assert!(id.get("imm").is_none());
+        let mem = get("MEM", "sd x6, 0(x2)");
+        assert_eq!(mem["access"], "store");
+        assert_eq!(mem["size"], 8);
+        assert_eq!(mem["address"], "0x0000000010000000");
+        assert_eq!(mem["data"], "0x00000002468acf12");
+        let wb = get("WB", "ld x7, 0(x2)");
+        assert_eq!(wb, serde_json::json!({"kind": "wb", "rd": 7, "value": "0x00000002468acf12"}));
+        let id = get("ID", "addi x8, x0, -2");
+        assert_eq!(id["imm"], "0xfffffffffffffffe");
     }
 
     #[test]

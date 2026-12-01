@@ -1,0 +1,20 @@
+1 pc=4 halted=false cyc=1 ins=0 stall=0 flush=0 br=0 mis=0 regs=99d9303bdfd36206 mem=03b18c35670a89c5
+2 pc=8 halted=false cyc=2 ins=0 stall=0 flush=0 br=0 mis=0 regs=99d9303bdfd36206 mem=03b18c35670a89c5
+3 pc=c halted=false cyc=3 ins=0 stall=0 flush=0 br=0 mis=0 regs=99d9303bdfd36206 mem=03b18c35670a89c5
+4 pc=10 halted=false cyc=4 ins=0 stall=0 flush=0 br=0 mis=0 regs=99d9303bdfd36206 mem=03b18c35670a89c5
+5 pc=14 halted=false cyc=5 ins=1 stall=0 flush=0 br=0 mis=0 regs=81f54d6f4c0bc2f5 mem=03b18c35670a89c5
+6 pc=18 halted=false cyc=6 ins=2 stall=0 flush=0 br=0 mis=0 regs=81f54d6f4c0bc2f5 mem=03b18c35670a89c5
+7 pc=1c halted=false cyc=7 ins=3 stall=0 flush=0 br=0 mis=0 regs=14c2fc8cf5b66881 mem=03b18c35670a89c5
+8 pc=20 halted=false cyc=8 ins=4 stall=0 flush=0 br=0 mis=0 regs=dc112f5f4cbec084 mem=03b18c35670a89c5
+9 pc=24 halted=false cyc=9 ins=5 stall=0 flush=0 br=0 mis=0 regs=cd31aa30ba1f2651 mem=03b18c35670a89c5
+10 pc=28 halted=false cyc=10 ins=6 stall=0 flush=0 br=0 mis=0 regs=d28f3e51a1f16bd4 mem=03b18c35670a89c5
+11 pc=2c halted=false cyc=11 ins=7 stall=0 flush=0 br=0 mis=0 regs=c1ab852e21e02125 mem=03b18c35670a89c5
+12 pc=30 halted=false cyc=12 ins=8 stall=0 flush=0 br=0 mis=0 regs=4144d463dcd2ffb9 mem=03b18c35670a89c5
+13 pc=34 halted=false cyc=13 ins=9 stall=0 flush=0 br=0 mis=0 regs=1bdcbad3e63eb66b mem=03b18c35670a89c5
+14 pc=34 halted=false cyc=14 ins=10 stall=1 flush=0 br=0 mis=0 regs=0e41f862b3e2d345 mem=b16ee035e8a9c6d5
+15 pc=34 halted=false cyc=15 ins=11 stall=1 flush=0 br=0 mis=0 regs=0e41f862b3e2d345 mem=b16ee035e8a9c6d5
+16 pc=34 halted=false cyc=16 ins=12 stall=1 flush=0 br=0 mis=0 regs=6ada86cd2ef03e55 mem=b16ee035e8a9c6d5
+17 pc=34 halted=false cyc=17 ins=12 stall=1 flush=0 br=0 mis=0 regs=6ada86cd2ef03e55 mem=b16ee035e8a9c6d5
+18 pc=34 halted=true cyc=18 ins=13 stall=1 flush=0 br=0 mis=0 regs=a3eaf49da3902304 mem=b16ee035e8a9c6d5
+final regs=[0, 0, 268435456, 1311768467463790320, 1311768467463790320, 1311768467463790321, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+final data=3e8e262fb6039e35 stack=0f7fd138c1db79c5

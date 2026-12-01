@@ -1,0 +1,7 @@
+1 91d613a2df67d67f
+2 210b1132dde56f59
+3 4b686cd4fb7aeb5f
+4 5892b1da19011763
+5 b6f4bbbde03a18ea
+6 d92cbad1d4f76e1e
+final {"cycle":6,"pc":8,"halted":true,"halt":{"kind":"complete","message":"program complete (ecall)"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"WB","state":"normal","text":"ecall","pc":4,"line":2,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[]},"registers":[0,0,2147483632,0,0,0,0,0,0,0,42,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":6,"instructions":2,"stalls":0,"flushes":0,"branches":0,"mispredictions":0},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"addi a0, x0, 42  x10: 0 -> 42"},{"seq":1,"cycle":6,"kind":"instr","text":"ecall"},{"seq":2,"cycle":6,"kind":"success","text":"✓ program complete (ecall)"}],"can_step_back":true}

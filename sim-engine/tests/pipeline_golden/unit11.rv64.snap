@@ -1,0 +1,15 @@
+1 29f789af1d406777
+2 3ab172a0c0e0173c
+3 5b4308f5f6cd9a4f
+4 2e96f64db94ff79c
+5 821f1d08f023a4f3
+6 ea4b89fed9dec5ec
+7 5b6b177918e39d68
+8 d8eff84cb1bfb733
+9 c27319649d96d95a
+10 ba7cb2d9f169c5bb
+11 4ba2d1ed0520be57
+12 3f6162e9343cb862
+13 1740760e9bb3ddee
+14 61f727e4065f3d5e
+final {"cycle":14,"pc":40,"halted":true,"halt":{"kind":"complete","message":"program complete"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"WB","state":"normal","text":"srliw x9, x7, 31","pc":36,"line":9,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[{"reg":9,"name":"s1","before":0,"after":1}]},"registers":[0,2147483647,18446744071562067968,1,18446744071562067968,18446744071562067968,18446744073709551615,18446744071562067968,18446744073709551615,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":14,"instructions":10,"stalls":0,"flushes":0,"branches":0,"mispredictions":0},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"lui ra, 0x80000  x1: 0 -> -2147483648"},{"seq":1,"cycle":6,"kind":"instr","text":"addiw ra, ra, -1  x1: -2147483648 -> 2147483647"},{"seq":2,"cycle":7,"kind":"instr","text":"addiw x2, x1, 1  x2: 2147483632 -> -2147483648"},{"seq":3,"cycle":8,"kind":"instr","text":"addi x3, x0, 1  x3: 0 -> 1"},{"seq":4,"cycle":9,"kind":"instr","text":"slliw x4, x3, 31  x4: 0 -> -2147483648"},{"seq":5,"cycle":10,"kind":"instr","text":"addw x5, x1, x3  x5: 0 -> -2147483648"},{"seq":6,"cycle":11,"kind":"instr","text":"subw x6, x0, x3  x6: 0 -> -1"},{"seq":7,"cycle":12,"kind":"instr","text":"lui t2, 0x80000  x7: 0 -> -2147483648"},{"seq":8,"cycle":13,"kind":"instr","text":"sraiw x8, x7, 31  x8: 0 -> -1"},{"seq":9,"cycle":14,"kind":"instr","text":"srliw x9, x7, 31  x9: 0 -> 1"},{"seq":10,"cycle":14,"kind":"success","text":"✓ program complete"}],"can_step_back":true}

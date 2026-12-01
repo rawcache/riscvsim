@@ -1,0 +1,9 @@
+1 f539ef9286fb8956
+2 164173b0e4395565
+3 f243b72cbc1cf225
+4 8248e4f2f9ef38d6
+5 1c3b452994f52b3c
+6 6feca08450e5d363
+7 6ed82d74c9bc3f2e
+8 9cf5d9dce5239555
+final {"cycle":8,"pc":16,"halted":true,"halt":{"kind":"complete","message":"program complete"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"WB","state":"normal","text":"srli x4, x2, 63","pc":12,"line":4,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[{"reg":4,"name":"tp","before":0,"after":1}]},"registers":[0,1,9223372036854775808,18446744073709551615,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":8,"instructions":4,"stalls":0,"flushes":0,"branches":0,"mispredictions":0},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"addi x1, x0, 1  x1: 0 -> 1"},{"seq":1,"cycle":6,"kind":"instr","text":"slli x2, x1, 63  x2: 2147483632 -> -9223372036854775808"},{"seq":2,"cycle":7,"kind":"instr","text":"srai x3, x2, 63  x3: 0 -> -1"},{"seq":3,"cycle":8,"kind":"instr","text":"srli x4, x2, 63  x4: 0 -> 1"},{"seq":4,"cycle":8,"kind":"success","text":"✓ program complete"}],"can_step_back":true}

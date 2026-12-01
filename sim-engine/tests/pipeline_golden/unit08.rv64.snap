@@ -1,0 +1,11 @@
+1 dbaa8b19a76cf324
+2 b5458e5e2203c45d
+3 727591a327c845e5
+4 5056676159e8e4ee
+5 880f0cd17009e548
+6 0c8fa8d90225fe0a
+7 3454da36de5ecbd0
+8 3145b321f35fb6cc
+9 766aa4bc964d285a
+10 51397cd309c9af4c
+final {"cycle":10,"pc":24,"halted":true,"halt":{"kind":"complete","message":"program complete"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"WB","state":"normal","text":"remu x6, x1, x2","pc":20,"line":6,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[{"reg":6,"name":"t1","before":0,"after":7}]},"registers":[0,7,0,18446744073709551615,18446744073709551615,7,7,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":10,"instructions":6,"stalls":0,"flushes":0,"branches":0,"mispredictions":0},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"addi x1, x0, 7  x1: 0 -> 7"},{"seq":1,"cycle":6,"kind":"instr","text":"addi x2, x0, 0  x2: 2147483632 -> 0"},{"seq":2,"cycle":7,"kind":"instr","text":"div x3, x1, x2  x3: 0 -> -1"},{"seq":3,"cycle":8,"kind":"instr","text":"divu x4, x1, x2  x4: 0 -> -1"},{"seq":4,"cycle":9,"kind":"instr","text":"rem x5, x1, x2  x5: 0 -> 7"},{"seq":5,"cycle":10,"kind":"instr","text":"remu x6, x1, x2  x6: 0 -> 7"},{"seq":6,"cycle":10,"kind":"success","text":"✓ program complete"}],"can_step_back":true}

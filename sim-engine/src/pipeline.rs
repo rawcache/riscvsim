@@ -136,6 +136,11 @@ pub struct StageView {
     pub line: Option<usize>,
     /// Extra annotation, e.g. the stall cause.
     pub detail: Option<String>,
+    /// Values this stage latched for the instruction it processed this
+    /// cycle. `None` for empty stages, bubbles, flushed/stalled slots and IF.
+    /// Always the last member so every other field serializes unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latch: Option<StageLatch>,
 }
 
 impl StageView {
@@ -147,8 +152,96 @@ impl StageView {
             pc: None,
             line: None,
             detail: None,
+            latch: None,
         }
     }
+}
+
+/// Per-stage pipeline latch contents, copied from values the stage already
+/// computed (nothing is recomputed). Tagged by `kind` ("id"|"ex"|"mem"|"wb").
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum StageLatch {
+    Id(IdLatch),
+    Ex(ExLatch),
+    Mem(MemLatch),
+    Wb(WbLatch),
+}
+
+/// ID: register-file reads and the decoded immediate (written to ID/EX).
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Default)]
+pub struct IdLatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rs1: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rs1_value: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rs2: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rs2_value: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imm: Option<i32>,
+}
+
+/// EX: ALU inputs after the forwarding muxes, the operation and its result.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct ExLatch {
+    /// rs1 after forwarding (None if the instruction does not read rs1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operand_a: Option<u32>,
+    /// rs2 after forwarding (None if the instruction does not read rs2;
+    /// immediate forms take the immediate from ID's latch).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operand_b: Option<u32>,
+    pub alu_op: Op,
+    /// Value written to EX/MEM (link address for jumps, effective address
+    /// for loads/stores). None for conditional branches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MemAccess {
+    Load,
+    Store,
+    None,
+}
+
+/// MEM: the data-memory access performed this cycle.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct MemLatch {
+    pub access: MemAccess,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<u32>,
+    /// Access size in bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u8>,
+    /// Loaded value (after sign/zero extension) or stored value (as written,
+    /// truncated to `size`). None if the access trapped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<u32>,
+}
+
+/// WB: register-file write. Both None when nothing is written — same
+/// convention as `reg_writes` (no entry for x0 or non-writing instructions).
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Default)]
+pub struct WbLatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rd: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<u32>,
+}
+
+/// Does the encoded instruction carry an immediate? (Everything except
+/// R-type ALU ops and ecall/ebreak/fence.)
+fn has_imm(op: Op) -> bool {
+    let r_type = op.uses_rs2() && !op.is_store() && !op.is_branch();
+    !(r_type || matches!(op, Op::Ecall | Op::Ebreak | Op::Fence))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -618,12 +711,17 @@ impl Pipeline {
                     text: Some(instr.text.clone()),
                     pc: Some(wb.pc),
                     line: Some(instr.line),
+                    latch: Some(StageLatch::Wb(WbLatch::default())),
                     detail: None,
                 };
                 self.stats.instructions += 1;
 
                 let mut delta = String::new();
                 if wb.op.writes_rd() && wb.rd != 0 {
+                    stages[4].latch = Some(StageLatch::Wb(WbLatch {
+                        rd: Some(wb.rd),
+                        value: Some(wb.value),
+                    }));
                     let before = self.regs[wb.rd as usize];
                     if before != wb.value {
                         undo.reg_changes.push((wb.rd, before));
@@ -678,6 +776,7 @@ impl Pipeline {
                     text: None,
                     pc: None,
                     line: None,
+                    latch: None,
                     detail: None,
                 };
             }
@@ -695,10 +794,17 @@ impl Pipeline {
                     text: Some(instr.text.clone()),
                     pc: Some(ex.pc),
                     line: Some(instr.line),
+                    latch: None,
                     detail: None,
                 };
                 let mut value = ex.alu;
                 let mut mem_write = None;
+                let mut mem_latch = MemLatch {
+                    access: MemAccess::None,
+                    address: None,
+                    size: None,
+                    data: None,
+                };
                 if ex.op.is_load() {
                     let len = match ex.op {
                         Op::Lb | Op::Lbu => 1,
@@ -712,12 +818,16 @@ impl Pipeline {
                                 Op::Lh => raw as u16 as i16 as i32 as u32,
                                 _ => raw,
                             };
+                            mem_latch.data = Some(value);
                         }
                         Err(e) => {
                             trap = Some(e);
                             value = 0;
                         }
                     }
+                    mem_latch.access = MemAccess::Load;
+                    mem_latch.address = Some(ex.alu);
+                    mem_latch.size = Some(len as u8);
                 } else if ex.op.is_store() {
                     let len = match ex.op {
                         Op::Sb => 1,
@@ -731,10 +841,17 @@ impl Pipeline {
                         instr.line,
                         &mut undo.mem_changes,
                     ) {
-                        Ok((before, after)) => mem_write = Some((ex.alu, before, after)),
+                        Ok((before, after)) => {
+                            mem_write = Some((ex.alu, before, after));
+                            mem_latch.data = Some(after);
+                        }
                         Err(e) => trap = Some(e),
                     }
+                    mem_latch.access = MemAccess::Store;
+                    mem_latch.address = Some(ex.alu);
+                    mem_latch.size = Some(len as u8);
                 }
+                stages[3].latch = Some(StageLatch::Mem(mem_latch));
                 Slot::Inst(MemWb {
                     index: ex.index,
                     pc: ex.pc,
@@ -755,6 +872,7 @@ impl Pipeline {
                     text: None,
                     pc: None,
                     line: None,
+                    latch: None,
                     detail: Some(match kind {
                         BubbleKind::Stall(_) => "bubble".to_string(),
                         BubbleKind::Flush => "flushed".to_string(),
@@ -777,6 +895,7 @@ impl Pipeline {
                     text: Some(instr.text.clone()),
                     pc: Some(id.pc),
                     line: Some(instr.line),
+                    latch: None,
                     detail: None,
                 };
 
@@ -833,6 +952,14 @@ impl Pipeline {
 
                 let mut alu = Self::alu(id.op, a, b, id.imm, id.pc);
                 let store_val = b;
+                let mut ex_latch = ExLatch {
+                    operand_a: instr.op.uses_rs1().then_some(a),
+                    operand_b: instr.op.uses_rs2().then_some(b),
+                    alu_op: id.op,
+                    result: None,
+                    taken: None,
+                    target: None,
+                };
 
                 // Branch / jump resolution (in EX — standard for the classic
                 // 5-stage datapath). Mispredict => flush IF and ID: 2-cycle
@@ -850,6 +977,8 @@ impl Pipeline {
                     if id.op.is_jump() {
                         alu = id.pc.wrapping_add(4); // link value
                     }
+                    ex_latch.taken = Some(actual_taken);
+                    ex_latch.target = Some(actual_target);
 
                     let correct_next = if actual_taken {
                         actual_target
@@ -910,6 +1039,10 @@ impl Pipeline {
                     // happen if program layout changed under us): recover.
                     flush_to = Some(id.pc.wrapping_add(4));
                 }
+                if !id.op.is_branch() {
+                    ex_latch.result = Some(alu);
+                }
+                stages[2].latch = Some(StageLatch::Ex(ex_latch));
 
                 Slot::Inst(ExMem {
                     index: id.index,
@@ -931,6 +1064,7 @@ impl Pipeline {
                     text: None,
                     pc: None,
                     line: None,
+                    latch: None,
                     detail: Some(match kind {
                         BubbleKind::Stall(reason) => reason.clone(),
                         BubbleKind::Flush => "flushed".to_string(),
@@ -956,6 +1090,7 @@ impl Pipeline {
                     text: Some(instr.text.clone()),
                     pc: Some(fetched.pc),
                     line: Some(instr.line),
+                    latch: None,
                     detail: None,
                 };
 
@@ -995,6 +1130,16 @@ impl Pipeline {
                         }
                     }
                     if !stall {
+                        let rs1_val = self.regs[instr.rs1 as usize];
+                        let rs2_val = self.regs[instr.rs2 as usize];
+                        let (uses1, uses2) = (instr.op.uses_rs1(), instr.op.uses_rs2());
+                        stages[1].latch = Some(StageLatch::Id(IdLatch {
+                            rs1: uses1.then_some(instr.rs1),
+                            rs1_value: uses1.then_some(rs1_val),
+                            rs2: uses2.then_some(instr.rs2),
+                            rs2_value: uses2.then_some(rs2_val),
+                            imm: has_imm(instr.op).then_some(instr.imm),
+                        }));
                         new_id_ex = Slot::Inst(IdEx {
                             index: fetched.index,
                             pc: fetched.pc,
@@ -1002,8 +1147,8 @@ impl Pipeline {
                             rd: instr.rd,
                             rs1: instr.rs1,
                             rs2: instr.rs2,
-                            rs1_val: self.regs[instr.rs1 as usize],
-                            rs2_val: self.regs[instr.rs2 as usize],
+                            rs1_val,
+                            rs2_val,
                             imm: instr.imm,
                             predicted_taken: fetched.predicted_taken,
                             predicted_target: fetched.predicted_target,
@@ -1022,6 +1167,7 @@ impl Pipeline {
                     text: None,
                     pc: None,
                     line: None,
+                    latch: None,
                     detail: Some(match kind {
                         BubbleKind::Stall(_) => "bubble".to_string(),
                         BubbleKind::Flush => "flushed".to_string(),
@@ -1044,6 +1190,7 @@ impl Pipeline {
                     text: Some(instr.text.clone()),
                     pc: Some(self.pc),
                     line: Some(instr.line),
+                    latch: None,
                     detail: None,
                 };
                 view.flushed.push(FlushView {
@@ -1064,6 +1211,7 @@ impl Pipeline {
                     text: Some(instr.text.clone()),
                     pc: Some(self.pc),
                     line: Some(instr.line),
+                    latch: None,
                     detail: Some("held (stall)".to_string()),
                 };
             }
@@ -1077,6 +1225,7 @@ impl Pipeline {
                     text: Some(instr.text.clone()),
                     pc: Some(self.pc),
                     line: Some(instr.line),
+                    latch: None,
                     detail: None,
                 };
                 // Consult the branch predictor (2-bit counters + BTB).

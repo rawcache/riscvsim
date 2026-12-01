@@ -1,0 +1,21 @@
+1 5bf73697edf56918
+2 f25d41c56b7e5ad1
+3 dce83227d7213ca1
+4 dbfc11913f1ecedf
+5 bc700c1330042695
+6 f3d3c4cea1959e9f
+7 452a5ef9dc508ebf
+8 85931edce5255224
+9 c6b27f6384e097bb
+10 440adbaa15856bbb
+11 d5d5e5f45447ca43
+12 79dc2937739a3aa2
+13 4299cd64a7199e23
+14 62ff56c186ab7f57
+15 c382f329df828f48
+16 a3dee5b965779b07
+17 569c354574e22e92
+18 bed076b5ba58961d
+19 0347697d31ef6f32
+20 ab0f241e90b40804
+final {"cycle":20,"pc":24,"halted":true,"halt":{"kind":"complete","message":"program complete"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"WB","state":"normal","text":"addi x3, x0, 99","pc":20,"line":6,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[{"reg":3,"name":"gp","before":0,"after":99}]},"registers":[0,0,3,99,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":20,"instructions":12,"stalls":0,"flushes":3,"branches":3,"mispredictions":2},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"addi x1, x0, 3  x1: 0 -> 3"},{"seq":1,"cycle":6,"kind":"instr","text":"addi x2, x0, 0  x2: 2147483632 -> 0"},{"seq":2,"cycle":7,"kind":"instr","text":"addi x2, x2, 1  x2: 0 -> 1"},{"seq":3,"cycle":8,"kind":"instr","text":"addi x1, x1, -1  x1: 3 -> 2"},{"seq":4,"cycle":9,"kind":"instr","text":"bne x1, x0, loop"},{"seq":5,"cycle":12,"kind":"instr","text":"addi x2, x2, 1  x2: 1 -> 2"},{"seq":6,"cycle":13,"kind":"instr","text":"addi x1, x1, -1  x1: 2 -> 1"},{"seq":7,"cycle":14,"kind":"instr","text":"bne x1, x0, loop"},{"seq":8,"cycle":15,"kind":"instr","text":"addi x2, x2, 1  x2: 2 -> 3"},{"seq":9,"cycle":16,"kind":"instr","text":"addi x1, x1, -1  x1: 1 -> 0"},{"seq":10,"cycle":17,"kind":"instr","text":"bne x1, x0, loop"},{"seq":11,"cycle":20,"kind":"instr","text":"addi x3, x0, 99  x3: 0 -> 99"},{"seq":12,"cycle":20,"kind":"success","text":"✓ program complete"}],"can_step_back":true}

@@ -1,0 +1,10 @@
+1 57c2240149b0e119
+2 580c924e6093c798
+3 d28ad7f8c7189033
+4 afc8b66f41a92fe2
+5 181edd8206ddc877
+6 2eca3c6701220849
+7 9277674a28d0d112
+8 5058a9c6f6d92eed
+9 c53370e30e2d8ad2
+final {"cycle":9,"pc":20,"halted":true,"halt":{"kind":"complete","message":"program complete"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"WB","state":"normal","text":"mulhu x5, x1, x2","pc":16,"line":5,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[{"reg":5,"name":"t0","before":0,"after":1}]},"registers":[0,18446744073709551615,2,18446744073709551615,18446744073709551615,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":9,"instructions":5,"stalls":0,"flushes":0,"branches":0,"mispredictions":0},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"addi ra, zero, -1  x1: 0 -> -1"},{"seq":1,"cycle":6,"kind":"instr","text":"addi x2, x0, 2  x2: 2147483632 -> 2"},{"seq":2,"cycle":7,"kind":"instr","text":"mulh x3, x1, x2  x3: 0 -> -1"},{"seq":3,"cycle":8,"kind":"instr","text":"mulhsu x4, x1, x2  x4: 0 -> -1"},{"seq":4,"cycle":9,"kind":"instr","text":"mulhu x5, x1, x2  x5: 0 -> 1"},{"seq":5,"cycle":9,"kind":"success","text":"✓ program complete"}],"can_step_back":true}

@@ -1,0 +1,12 @@
+1 c6fb493a54751c0a
+2 8dc8bc32b97e7920
+3 c7abbca38c2fb8b2
+4 194ee6bc298b0bad
+5 799d771a543db4fb
+6 0162a5c032c9f371
+7 865424472a9a0675
+8 39d95fcf15703738
+9 af6d26f55e849eb3
+10 69caa80aee1cc9b0
+11 8094e278eb749c36
+final {"cycle":11,"pc":28,"halted":true,"halt":{"kind":"complete","message":"program complete"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"WB","state":"normal","text":"remuw x6, x1, x0","pc":24,"line":6,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[{"reg":6,"name":"t1","before":0,"after":18446744071562067968}]},"registers":[0,2147483648,18446744073709551615,18446744071562067968,0,18446744073709551615,18446744071562067968,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":11,"instructions":7,"stalls":0,"flushes":0,"branches":0,"mispredictions":0},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"addi ra, zero, 1  x1: 0 -> 1"},{"seq":1,"cycle":6,"kind":"instr","text":"slli ra, ra, 31  x1: 1 -> 2147483648"},{"seq":2,"cycle":7,"kind":"instr","text":"addi x2, x0, -1  x2: 2147483632 -> -1"},{"seq":3,"cycle":8,"kind":"instr","text":"divw x3, x1, x2  x3: 0 -> -2147483648"},{"seq":4,"cycle":9,"kind":"instr","text":"remw x4, x1, x2  x4: 0 -> 0"},{"seq":5,"cycle":10,"kind":"instr","text":"divuw x5, x1, x0  x5: 0 -> -1"},{"seq":6,"cycle":11,"kind":"instr","text":"remuw x6, x1, x0  x6: 0 -> -2147483648"},{"seq":7,"cycle":11,"kind":"success","text":"✓ program complete"}],"can_step_back":true}

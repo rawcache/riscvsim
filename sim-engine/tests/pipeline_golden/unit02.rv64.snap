@@ -1,0 +1,11 @@
+1 20bbde6fb563c3ee
+2 81acf2db4a47459c
+3 e2fc2d4ebf8b0e1d
+4 2d6458772e55405f
+5 3751404a4085ee36
+6 42ade06e4d263673
+7 183daed9abc3fb59
+8 b2b6d2aaedbe15f4
+9 1b7a418c4d6f3fec
+10 83d0c4c3778242bf
+final {"cycle":10,"pc":20,"halted":true,"halt":{"kind":"complete","message":"program complete"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"WB","state":"normal","text":"add x3, x1, x4","pc":16,"line":7,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[{"reg":3,"name":"gp","before":0,"after":4294967297}]},"registers":[0,4294967296,268435456,4294967297,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":10,"instructions":5,"stalls":1,"flushes":0,"branches":0,"mispredictions":0},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"addi x4, x0, 1  x4: 0 -> 1"},{"seq":1,"cycle":6,"kind":"instr","text":"lui sp, 0x10000  x2: 2147483632 -> 268435456"},{"seq":2,"cycle":7,"kind":"instr","text":"addi sp, sp, 0  x2: 268435456 -> 268435456"},{"seq":3,"cycle":8,"kind":"instr","text":"ld x1, 0(x2)  x1: 0 -> 4294967296"},{"seq":4,"cycle":10,"kind":"instr","text":"add x3, x1, x4  x3: 0 -> 4294967297"},{"seq":5,"cycle":10,"kind":"success","text":"✓ program complete"}],"can_step_back":true}

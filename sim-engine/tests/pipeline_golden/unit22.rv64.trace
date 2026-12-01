@@ -1,0 +1,14 @@
+1 pc=4 halted=false cyc=1 ins=0 stall=0 flush=0 br=0 mis=0 regs=99d9303bdfd36206 mem=03b18c35670a89c5
+2 pc=8 halted=false cyc=2 ins=0 stall=0 flush=0 br=0 mis=0 regs=99d9303bdfd36206 mem=03b18c35670a89c5
+3 pc=c halted=false cyc=3 ins=0 stall=0 flush=0 br=0 mis=0 regs=99d9303bdfd36206 mem=03b18c35670a89c5
+4 pc=10 halted=false cyc=4 ins=0 stall=0 flush=0 br=0 mis=0 regs=99d9303bdfd36206 mem=03b18c35670a89c5
+5 pc=14 halted=false cyc=5 ins=1 stall=0 flush=0 br=0 mis=0 regs=e29acbdf2510ed16 mem=03b18c35670a89c5
+6 pc=18 halted=false cyc=6 ins=2 stall=0 flush=0 br=0 mis=0 regs=27c5a7347a3b3a77 mem=03b18c35670a89c5
+7 pc=1c halted=false cyc=7 ins=3 stall=0 flush=0 br=0 mis=0 regs=5069a487934018e7 mem=03b18c35670a89c5
+8 pc=20 halted=false cyc=8 ins=4 stall=0 flush=0 br=0 mis=0 regs=83eb668c1621ebea mem=afeaf4db6d052979
+9 pc=20 halted=false cyc=9 ins=5 stall=0 flush=0 br=0 mis=0 regs=83eb668c1621ebea mem=d9bd7d982daff925
+10 pc=20 halted=false cyc=10 ins=6 stall=0 flush=0 br=0 mis=0 regs=83eb668c1621ebea mem=d9bd7d982daff925
+11 pc=20 halted=false cyc=11 ins=7 stall=0 flush=0 br=0 mis=0 regs=eb332c4cd6583e36 mem=d9bd7d982daff925
+12 pc=20 halted=true cyc=12 ins=8 stall=0 flush=0 br=0 mis=0 regs=a27190a9911ab326 mem=d9bd7d982daff925
+final regs=[0, 0, 2147483632, 0, 0, 4294967373, 4294967373, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+final data=b93a0c83ce3b6325 stack=e58bc29b8880e925

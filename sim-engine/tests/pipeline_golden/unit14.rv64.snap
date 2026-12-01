@@ -1,0 +1,7 @@
+1 8e3d29709c999985
+2 070caef83e357800
+3 6c7ca4b87a972f72
+4 8ecca80cc00e1cba
+5 bf3ae3556e19232f
+6 0c59c9e6753d57eb
+final {"cycle":6,"pc":8,"halted":true,"halt":{"kind":"complete","message":"program complete"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"WB","state":"normal","text":"auipc x2, 0x80000","pc":4,"line":2,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[{"reg":2,"name":"sp","before":2147483632,"after":18446744071562067972}]},"registers":[0,18446744071562067968,18446744071562067972,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":6,"instructions":2,"stalls":0,"flushes":0,"branches":0,"mispredictions":0},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"lui x1, 0x80000  x1: 0 -> -2147483648"},{"seq":1,"cycle":6,"kind":"instr","text":"auipc x2, 0x80000  x2: 2147483632 -> -2147483644"},{"seq":2,"cycle":6,"kind":"success","text":"✓ program complete"}],"can_step_back":true}

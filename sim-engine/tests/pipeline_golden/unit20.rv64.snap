@@ -1,0 +1,15 @@
+1 3ddbe79d4b0756a0
+2 77acfe01d7fe4901
+3 c5fc38cf7f7a6a56
+4 08150cc4bca95f09
+5 dbd2a43e72c23286
+6 cd4e8ace484f9a03
+7 ea009362581ccbf0
+8 01b5841f99c03d1c
+9 8b2cedcd96d1fbe1
+10 2ed62b5cb3e0a8df
+11 48d53337c86a687d
+12 7a090f3dc1528b2f
+13 cf15b1b3fe174a19
+14 cf05024b7752fba3
+final {"cycle":14,"pc":16,"halted":true,"halt":{"kind":"complete","message":"program complete (ecall)"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"WB","state":"normal","text":"ecall","pc":12,"line":4,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[]},"registers":[0,8,2147483632,0,0,0,0,0,10,0,10,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":14,"instructions":6,"stalls":0,"flushes":2,"branches":2,"mispredictions":2},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"addi a0, x0, 5  x10: 0 -> 5"},{"seq":1,"cycle":6,"kind":"instr","text":"call double  x1: 0 -> 8"},{"seq":2,"cycle":9,"kind":"instr","text":"add a0, a0, a0  x10: 5 -> 10"},{"seq":3,"cycle":10,"kind":"instr","text":"ret"},{"seq":4,"cycle":13,"kind":"instr","text":"add s0, a0, x0  x8: 0 -> 10"},{"seq":5,"cycle":14,"kind":"instr","text":"ecall"},{"seq":6,"cycle":14,"kind":"success","text":"✓ program complete (ecall)"}],"can_step_back":true}

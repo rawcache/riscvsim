@@ -1,0 +1,19 @@
+1 a390d7f0a6f8331f
+2 98f0a64333c254c4
+3 dc97ff1714ad14bb
+4 ee67521b74e6414e
+5 27c6807b8ce83db9
+6 49f56fc8f3d039b9
+7 6ec9af5075bfb233
+8 f2d4e264c46031cf
+9 6cc437246fd4dc0d
+10 23d46dd8adb6448a
+11 6ccbc48f9fd94ac4
+12 286ffd9090befbe1
+13 8cabcacc7ab960db
+14 678861a8b6cb65e4
+15 48b00b46e2abb4d9
+16 53a3228ce5e8be0a
+17 44a3f40085ccef2a
+18 2dee02efbd6860a7
+final {"cycle":18,"pc":52,"halted":true,"halt":{"kind":"complete","message":"program complete"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"WB","state":"normal","text":"addi x5, x4, 1","pc":48,"line":8,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[{"reg":5,"name":"t0","before":0,"after":1311768467463790321}]},"registers":[0,0,268435456,1311768467463790320,1311768467463790320,1311768467463790321,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":18,"instructions":13,"stalls":1,"flushes":0,"branches":0,"mispredictions":0},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"lui sp, 0x10000  x2: 2147483632 -> 268435456"},{"seq":1,"cycle":6,"kind":"instr","text":"addi sp, sp, 0  x2: 268435456 -> 268435456"},{"seq":2,"cycle":7,"kind":"instr","text":"lui gp, 0x247  x3: 0 -> 2387968"},{"seq":3,"cycle":8,"kind":"instr","text":"addiw gp, gp, -1875  x3: 2387968 -> 2386093"},{"seq":4,"cycle":9,"kind":"instr","text":"slli gp, gp, 14  x3: 2386093 -> 39093747712"},{"seq":5,"cycle":10,"kind":"instr","text":"addi gp, gp, -947  x3: 39093747712 -> 39093746765"},{"seq":6,"cycle":11,"kind":"instr","text":"slli gp, gp, 12  x3: 39093746765 -> 160127986749440"},{"seq":7,"cycle":12,"kind":"instr","text":"addi gp, gp, 1511  x3: 160127986749440 -> 160127986750951"},{"seq":8,"cycle":13,"kind":"instr","text":"slli gp, gp, 13  x3: 160127986750951 -> 1311768467463790592"},{"seq":9,"cycle":14,"kind":"instr","text":"addi gp, gp, -272  x3: 1311768467463790592 -> 1311768467463790320"},{"seq":10,"cycle":15,"kind":"instr","text":"sd x3, 0(x2)  mem[0x10000000]: 0 -> 1311768467463790320"},{"seq":11,"cycle":16,"kind":"instr","text":"ld x4, 0(x2)  x4: 0 -> 1311768467463790320"},{"seq":12,"cycle":18,"kind":"instr","text":"addi x5, x4, 1  x5: 0 -> 1311768467463790321"},{"seq":13,"cycle":18,"kind":"success","text":"✓ program complete"}],"can_step_back":true}

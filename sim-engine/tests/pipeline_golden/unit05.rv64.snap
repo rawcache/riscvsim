@@ -1,0 +1,10 @@
+1 7b31f2a3ed59aa82
+2 6bfcb6c06bae2a4d
+3 6e08cf861a323948
+4 1b851396c1e296b7
+5 7b31ad77ae6c95cb
+6 d81fe5d6f26712d2
+7 92cd6e75d22556d4
+8 514df5d367715871
+9 435b1608b8775354
+final {"cycle":9,"pc":20,"halted":true,"halt":{"kind":"complete","message":"program complete"},"stages":[{"name":"IF","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"ID","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"EX","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"MEM","state":"empty","text":null,"pc":null,"line":null,"detail":null},{"name":"WB","state":"normal","text":"addi x8, x0, 8","pc":16,"line":5,"detail":null}],"view":{"forwards":[],"flushed":[],"stall":null,"predictor":null,"reg_writes":[{"reg":8,"name":"s0","before":0,"after":8}]},"registers":[0,0,2147483632,0,0,1,0,0,8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"stats":{"cycles":9,"instructions":3,"stalls":0,"flushes":2,"branches":1,"mispredictions":1},"log":[{"seq":0,"cycle":5,"kind":"instr","text":"addi x5, x0, 1  x5: 0 -> 1"},{"seq":1,"cycle":6,"kind":"instr","text":"beq x0, x0, skip"},{"seq":2,"cycle":9,"kind":"instr","text":"addi x8, x0, 8  x8: 0 -> 8"},{"seq":3,"cycle":9,"kind":"success","text":"✓ program complete"}],"can_step_back":true}
