@@ -82,6 +82,9 @@ existing release or asset.
   read before the prompt appeared.
 
 ### Fixed
+- `riscvsim serve --xlen=64` sends every pipeline latch value, address,
+  immediate and branch target as a 16-digit hex string, like the browser
+  engine, so values above 2^53 reach the page exactly.
 - `tui` follows `--no-color`, `TERM=dumb` and an empty `NO_COLOR` like
   every other command (it used to read `NO_COLOR` on its own).
 - The unknown-command error lists every command, `completions` included.

@@ -131,15 +131,32 @@ fn hex64(value: u64) -> String {
     format!("0x{value:016x}")
 }
 
+/// Stage latch members that hold 64-bit machine words in an RV64 snapshot:
+/// register values, operands, results, addresses, data, the immediate and
+/// the branch target. Register indices (`rs1`, `rs2`, `rd`), `size`,
+/// `taken`, `alu_op`, `access` and `kind` keep their JSON types.
+const LATCH64_WORDS: [&str; 10] = [
+    "rs1_value", "rs2_value", "imm", "operand_a", "operand_b", "result", "target", "address", "data", "value",
+];
+
 /// An RV64 snapshot in the shape the browser's RV64 engine hands the page:
-/// every register, PC, address and forwarded value is a 16-digit hex
-/// string (a JS Number cannot hold 64 bits), and `xlen` is 64.
+/// every register, PC, address, forwarded value and latch word is a
+/// 16-digit hex string (a JS Number cannot hold 64 bits), and `xlen` is 64.
 fn snapshot64_json(snap: &sim_engine::Snapshot64) -> serde_json::Value {
     use serde_json::Value;
     let mut v = serde_json::to_value(snap).unwrap_or(Value::Null);
     fn hexify(v: &mut Value) {
         if let Some(n) = v.as_u64() {
             *v = Value::String(hex64(n));
+        }
+    }
+    /// Like `hexify`, and a negative number (the signed immediate) becomes
+    /// its two's-complement bit pattern, as the browser engine package does.
+    fn hexify_word(v: &mut Value) {
+        if let Some(n) = v.as_u64() {
+            *v = Value::String(hex64(n));
+        } else if let Some(n) = v.as_i64() {
+            *v = Value::String(hex64(n as u64));
         }
     }
     if let Value::Object(map) = &mut v {
@@ -151,6 +168,11 @@ fn snapshot64_json(snap: &sim_engine::Snapshot64) -> serde_json::Value {
         if let Some(Value::Array(stages)) = map.get_mut("stages") {
             for st in stages {
                 st.get_mut("pc").map(hexify);
+                if let Some(Value::Object(latch)) = st.get_mut("latch") {
+                    for key in LATCH64_WORDS {
+                        latch.get_mut(key).map(hexify_word);
+                    }
+                }
             }
         }
         if let Some(view) = map.get_mut("view") {
@@ -621,5 +643,191 @@ mod tests {
         for line in text.lines() {
             assert!(crate::term::visible_width(line) <= 78, "{line}");
         }
+    }
+
+    // ---- RV64 latch serialization (`/api/snapshot` and the step routes) ----
+
+    /// Every snapshot the RV64 program produces, one per cycle, in order.
+    fn rv64_snapshots(source: &str) -> Vec<sim_engine::Snapshot64> {
+        let mut p = Pipeline64::new(assemble64(source).expect("assembles"));
+        let mut out = vec![p.snapshot()];
+        while !p.halted() && out.len() < 10_000 {
+            p.step_cycle();
+            out.push(p.snapshot());
+        }
+        out
+    }
+
+    /// The latch the page receives for (stage name, instruction text).
+    fn served_latches(source: &str) -> std::collections::BTreeMap<(String, String), serde_json::Value> {
+        let mut seen = std::collections::BTreeMap::new();
+        for snap in rv64_snapshots(source) {
+            let js = snapshot64_json(&snap);
+            for st in js["stages"].as_array().unwrap() {
+                if let Some(l) = st.get("latch") {
+                    let key = (st["name"].as_str().unwrap().to_string(), st["text"].as_str().unwrap_or("").to_string());
+                    seen.insert(key, l.clone());
+                }
+            }
+        }
+        seen
+    }
+
+    const BIG64: &str = ".data\nv: .dword 0\n.text\nla x2, v\nli x5, 0x20000000000001\nnop\nnop\nnop\n\
+                         add x6, x5, x5\nsd x6, 0(x2)\nld x7, 0(x2)\naddi x8, x0, -2\nbeq x0, x0, end\naddi x9, x0, 1\nend:\naddi x0, x5, 1\n";
+
+    #[test]
+    fn rv64_latch_values_above_2_pow_53_are_exact_hex_strings() {
+        let seen = served_latches(BIG64);
+        let get = |stage: &str, text: &str| seen[&(stage.to_string(), text.to_string())].clone();
+        // 2^53 + 1 and 2^54 + 2: a JS Number would round both.
+        let id = get("ID", "add x6, x5, x5");
+        assert_eq!(id, serde_json::json!({"kind": "id", "rs1": 5, "rs1_value": "0x0020000000000001", "rs2": 5, "rs2_value": "0x0020000000000001"}));
+        let ex = get("EX", "add x6, x5, x5");
+        assert_eq!(ex, serde_json::json!({"kind": "ex", "operand_a": "0x0020000000000001", "operand_b": "0x0020000000000001", "alu_op": "add", "result": "0x0040000000000002"}));
+        let mem = get("MEM", "sd x6, 0(x2)");
+        assert_eq!(mem["access"], "store");
+        assert_eq!(mem["size"], 8);
+        assert_eq!(mem["address"], "0x0000000010000000");
+        assert_eq!(mem["data"], "0x0040000000000002");
+        let wb = get("WB", "ld x7, 0(x2)");
+        assert_eq!(wb, serde_json::json!({"kind": "wb", "rd": 7, "value": "0x0040000000000002"}));
+        // The signed immediate crosses as its two's-complement bit pattern.
+        assert_eq!(get("ID", "addi x8, x0, -2")["imm"], "0xfffffffffffffffe");
+        // Branch: taken flag stays a boolean, the target is a word.
+        let br = get("EX", "beq x0, x0, end");
+        assert_eq!(br["taken"], true);
+        assert!(br["target"].as_str().is_some_and(|t| t.len() == 18), "{br}");
+        assert!(br.get("result").is_none());
+        // x0 destination: WB has no rd and no value.
+        assert_eq!(get("WB", "addi x0, x5, 1"), serde_json::json!({"kind": "wb"}));
+
+        // Round trip: every word in every latch parses back to the engine's own value.
+        for snap in rv64_snapshots(BIG64) {
+            let js = snapshot64_json(&snap);
+            let text = js.to_string();
+            let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for (st, view) in parsed["stages"].as_array().unwrap().iter().zip(&snap.stages) {
+                let Some(latch) = st.get("latch") else {
+                    assert!(view.latch.is_none());
+                    continue;
+                };
+                let engine = serde_json::to_value(view.latch.unwrap()).unwrap();
+                for key in LATCH64_WORDS {
+                    match (latch.get(key), engine.get(key)) {
+                        (None, None) => {}
+                        (Some(served), Some(raw)) => {
+                            let s = served.as_str().unwrap_or_else(|| panic!("{key} is not a string: {served}"));
+                            assert_eq!(s.len(), 18, "{key}: {s}");
+                            let bits = u64::from_str_radix(&s[2..], 16).unwrap();
+                            let want = raw.as_u64().unwrap_or_else(|| raw.as_i64().unwrap() as u64);
+                            assert_eq!(bits, want, "{key}");
+                        }
+                        other => panic!("{key}: {other:?}"),
+                    }
+                }
+                for key in ["kind", "rs1", "rs2", "rd", "size", "taken", "alu_op", "access"] {
+                    assert_eq!(latch.get(key), engine.get(key), "{key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rv32_snapshot_with_latch_is_unchanged() {
+        let source = "addi x5, x0, 5\naddi x6, x5, 3\nsw x6, 0(x0)\nlw x7, 0(x0)\n";
+        let mut sim = Sim::Rv32(Box::new(Pipeline::new(assemble(source).unwrap())));
+        let mut saw_latch = false;
+        while !sim.halted() {
+            sim.step_cycle();
+            let Sim::Rv32(p) = &sim else { unreachable!() };
+            let served = sim.snapshot_json();
+            assert_eq!(served, serde_json::to_string(&p.snapshot()).unwrap());
+            let v: serde_json::Value = serde_json::from_str(&served).unwrap();
+            for st in v["stages"].as_array().unwrap() {
+                if let Some(l) = st.get("latch") {
+                    saw_latch = true;
+                    for key in LATCH64_WORDS {
+                        if let Some(x) = l.get(key) {
+                            assert!(x.is_number(), "{key}: {x}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(saw_latch);
+    }
+
+    /// `snapshot64_json` exactly as it was before latches were serialized.
+    fn snapshot64_json_before(snap: &sim_engine::Snapshot64) -> serde_json::Value {
+        use serde_json::Value;
+        let mut v = serde_json::to_value(snap).unwrap_or(Value::Null);
+        fn hexify(v: &mut Value) {
+            if let Some(n) = v.as_u64() {
+                *v = Value::String(hex64(n));
+            }
+        }
+        if let Value::Object(map) = &mut v {
+            map.insert("xlen".into(), Value::from(64));
+            map.get_mut("pc").map(hexify);
+            if let Some(Value::Array(regs)) = map.get_mut("registers") {
+                regs.iter_mut().for_each(hexify);
+            }
+            if let Some(Value::Array(stages)) = map.get_mut("stages") {
+                for st in stages {
+                    st.get_mut("pc").map(hexify);
+                }
+            }
+            if let Some(view) = map.get_mut("view") {
+                if let Some(Value::Array(fw)) = view.get_mut("forwards") {
+                    fw.iter_mut().for_each(|f| {
+                        f.get_mut("value").map(hexify);
+                    });
+                }
+                if let Some(Value::Array(fl)) = view.get_mut("flushed") {
+                    fl.iter_mut().for_each(|f| {
+                        f.get_mut("pc").map(hexify);
+                    });
+                }
+                if let Some(p) = view.get_mut("predictor").filter(|p| p.is_object()) {
+                    p.get_mut("pc").map(hexify);
+                }
+                if let Some(Value::Array(ws)) = view.get_mut("reg_writes") {
+                    for w in ws {
+                        w.get_mut("before").map(hexify);
+                        w.get_mut("after").map(hexify);
+                    }
+                }
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn rv64_snapshot_without_latch_is_byte_identical_to_before() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-engine/tests/pipeline_corpus");
+        let mut programs = 0;
+        let mut cycles = 0;
+        for entry in std::fs::read_dir(&dir).expect("corpus") {
+            let path = entry.unwrap().path();
+            if !path.to_string_lossy().ends_with(".rv64.s") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            let Ok(program) = assemble64(&source) else { continue };
+            programs += 1;
+            let mut p = Pipeline64::new(program);
+            loop {
+                let mut snap = p.snapshot();
+                snap.stages.iter_mut().for_each(|s| s.latch = None);
+                assert_eq!(snapshot64_json(&snap).to_string(), snapshot64_json_before(&snap).to_string(), "{}", path.display());
+                cycles += 1;
+                if p.halted() || snap.cycle >= 2_000 {
+                    break;
+                }
+                p.step_cycle();
+            }
+        }
+        assert!(programs >= 20 && cycles > programs, "{programs} programs, {cycles} cycles");
     }
 }
