@@ -11,7 +11,7 @@ body:
     attributes:
       label: Version
       description: The output of `riscvsim --version`.
-      placeholder: riscvsim 0.2.0 · RV32IM and RV64IM · ...
+      placeholder: riscvsim 0.3.0 · RV32IM and RV64IM · ...
     validations:
       required: true
   - type: input

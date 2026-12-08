@@ -1,4 +1,4 @@
- ❯_ riscvsim v0.2.0  ·  wide-values.s  ·  RV64  ·  cycle 6  ·  pc 0x00000014 ✕
+ ❯_ riscvsim v0.3.0  ·  wide-values.s  ·  RV64  ·  cycle 6  ·  pc 0x00000014 ✕
 ╭ source · wide-values.s ────╮╭────────────────────────────────────────────────╮
 │  1 # RV64 registers hold 6…││  Pipeline    Registers · Memory                │
 │  2 addi x5, x0, 1     # x5…││ IF  —                                          │

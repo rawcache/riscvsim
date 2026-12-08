@@ -169,7 +169,8 @@ fn home_screen_without_a_terminal() {
     assert!(o.status.success());
     let text = String::from_utf8_lossy(&o.stdout);
     assert!(text.contains("riscvsim demo") && text.contains("riscvsim --help"), "{text}");
-    assert!(text.lines().count() <= 12, "home screen should be short:\n{text}");
+    // the four-row logo and a blank line, then at most 12 lines
+    assert!(text.lines().count() <= 5 + 12, "home screen should be short:\n{text}");
 }
 
 #[test]

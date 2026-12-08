@@ -42,26 +42,85 @@ fn demo_piped() -> String {
     String::from_utf8(out.stdout).expect("utf-8")
 }
 
-#[test]
-fn first_ten_seconds_block_is_the_real_demo_output() {
-    let Some(text) = readme() else { return };
-    let shown = block_after(&text, "## The first ten seconds");
-    let real = demo_piped();
-    let real = format!("{}\n", real.trim_matches('\n'));
-    assert!(
-        shown == real,
-        "README 'The first ten seconds' differs from `riscvsim demo | cat`.\n\
-         Paste this output into the README block:\n{real}"
-    );
+/// The README's sum.s (run D2, Quick start).
+const SUM_S: &str = "addi x1, x0, 10\naddi x2, x0, 20\nadd x3, x1, x2\n";
+
+/// Runs riscvsim with `args` in a fresh folder holding sum.s; stdout and exit code.
+fn run_sum(args: &[&str]) -> (String, i32) {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("riscvsim-readme-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("sum.s"), SUM_S).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_riscvsim"))
+        .args(args)
+        .current_dir(&dir)
+        .env("RISCVSIM_NO_UPDATE_CHECK", "1")
+        .env("NO_COLOR", "1")
+        .env("COLUMNS", "80")
+        .env("LANG", "en_US.UTF-8")
+        .env_remove("CLICOLOR_FORCE")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run riscvsim");
+    let _ = std::fs::remove_dir_all(&dir);
+    (String::from_utf8(out.stdout).expect("utf-8"), out.status.code().unwrap_or(-1))
 }
 
+// Replaces "first_ten_seconds_block_is_the_real_demo_output" (run D2): the
+// README now shows `riscvsim run sum.s` and `--expect` in Quick start, and
+// the demo as assets/demo.svg (demo_image_is_the_real_cli_output).
 #[test]
-fn title_names_the_tool_and_its_home() {
+fn quick_start_blocks_are_the_real_output() {
     let Some(text) = readme() else { return };
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    assert_eq!(lines.next(), Some("<h1 align=\"center\">riscvsim</h1>"));
-    let second = lines.next().unwrap_or_default();
-    assert!(second.contains("StudyRISC-V") && second.contains("studyriscv.com"), "{second}");
+    assert!(text.contains(&format!("```asm\n{SUM_S}```")), "README Quick start must show sum.s as:\n{SUM_S}");
+    for args in [&["run", "sum.s"][..], &["run", "sum.s", "--expect", "x3=30"][..]] {
+        let (out, code) = run_sum(args);
+        assert_eq!(code, 0, "riscvsim {} should pass", args.join(" "));
+        let shown = format!("```sh\nriscvsim {}\n```\n\n```text\n{}\n```", args.join(" "), out.trim_end());
+        assert!(text.contains(&shown), "README block for `riscvsim {}` differs from the real output:\n{out}", args.join(" "));
+    }
+    let (out, code) = run_sum(&["run", "sum.s", "--expect", "x3=31"]);
+    assert_eq!(code, 1, "a failing check exits 1, as the README says");
+    assert!(out.contains("x3 expected 31, got 30"), "{out}");
+    assert!(text.contains("the exit code is 0 only if every check matches (1 if any does not)"));
+}
+
+// Replaces "title_names_the_tool_and_its_home" (run D2, T4): the centered
+// header is now the logo picture, the title and the tagline.
+#[test]
+fn header_names_the_tool_and_its_home() {
+    let Some(text) = readme() else { return };
+    let header = &text[..text.find("## Install").expect("an Install section")];
+    assert!(header.lines().any(|l| l == "<h1 align=\"center\">riscvsim</h1>"));
+    assert!(header.contains("A RISC-V simulator with a real five-stage pipeline. The engine behind <a href=\"https://studyriscv.com\">studyriscv.com</a>."));
+    assert!(header.contains("<source media=\"(prefers-color-scheme: dark)\" srcset=\"assets/logo-dark.svg\">"));
+    assert!(header.contains("<img src=\"assets/logo-light.svg\" width=\"72\" alt=\"riscvsim logo\">"));
+    assert!(header.contains("<img src=\"assets/demo.svg\" width=\"760\""));
+    assert!(!text.contains("OWNER_TOKEN"), "the owner placeholder was not filled in");
+}
+
+/// The license the README names is the LICENSE file at the root, and both the
+/// License section and the badge link to it.
+#[test]
+fn license_section_and_badge_link_the_license_file() {
+    let Some(text) = readme() else { return };
+    assert!(text.contains("<a href=\"LICENSE\"><img alt=\"License: MIT\""), "the license badge links LICENSE");
+    let section = &text[text.find("\n## License\n").expect("a License section")..];
+    assert!(section.contains("[MIT License](LICENSE)"), "the License section links LICENSE");
+    let Some(root) = repo_root() else { return };
+    let license = std::fs::read_to_string(root.join("LICENSE")).expect("LICENSE at the repository root");
+    // Only the shape is checked; the holder name is whatever the file says.
+    // The messages below never echo the file's contents.
+    let first = license.lines().map(str::trim).find(|l| !l.is_empty());
+    assert!(first == Some("MIT License"), "LICENSE's first non-empty line must be \"MIT License\"");
+    let has_copyright = license.lines().any(|l| {
+        l.strip_prefix("Copyright (c) ").is_some_and(|rest| {
+            let year = rest.get(..4).unwrap_or("");
+            year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) && rest[4..].trim().len() > 0
+        })
+    });
+    assert!(has_copyright, "LICENSE needs a line \"Copyright (c) <year> <holder>\"");
 }
 
 #[test]
@@ -76,8 +135,35 @@ fn install_line_is_the_one_doctor_prints() {
     assert!(text.contains(&format!("```sh\n{line}\n```")), "README must show: {line}");
     assert!(text.contains("](../../releases)"), "releases page as a relative link");
     assert!(text.contains("cargo install --path cli"));
-    for absent in ["Homebrew", "brew install", "Windows", "install.ps1"] {
-        assert!(!text.contains(absent), "the release workflow does not ship {absent}");
+    // Run D2 (T4) adds Homebrew and Windows. This replaces the check that
+    // they were absent: each line must point at something this repo ships,
+    // and the Windows line must say it builds from source for as long as
+    // the release workflow builds no Windows archive.
+    let brew: Vec<&str> = text.lines().filter(|l| l.starts_with("brew install ")).collect();
+    assert_eq!(brew.len(), 1, "one Homebrew line");
+    let tap = brew[0].trim_start_matches("brew install ");
+    assert!(tap.ends_with("/riscvsim/riscvsim") && tap.split('/').count() == 3, "the Homebrew line names <owner>/riscvsim/riscvsim");
+    assert!(text.contains("```powershell\nirm https://studyriscv.com/install.ps1 | iex\n```"));
+    if let Some(root) = repo_root() {
+        // The public repository ships without Formula/ and frontend/; check
+        // the files they must hold only when the directory is present.
+        if root.join("Formula").is_dir() {
+            assert!(root.join("Formula/riscvsim.rb").is_file(), "the Homebrew line needs the formula");
+        } else {
+            eprintln!("note: no Formula/ in this checkout; skipping the formula check");
+        }
+        if root.join("frontend").is_dir() {
+            assert!(root.join("frontend/public/install.ps1").is_file(), "the site serves install.ps1");
+        } else {
+            eprintln!("note: no frontend/ in this checkout; skipping the install.ps1 check");
+        }
+        let wf = std::fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
+        if !wf.to_lowercase().contains("windows") {
+            assert!(
+                text.contains("**Windows PowerShell** (there is no prebuilt Windows binary yet, so this builds from source and needs Rust and Git)"),
+                "the release builds no Windows archive; the README must say the Windows line builds from source"
+            );
+        }
     }
 }
 
@@ -89,7 +175,7 @@ fn mentions(text: &str, phrase: &str) {
 fn implementation_numbers_match_the_engine() {
     let Some(text) = readme() else { return };
     let section = {
-        let at = text.find("## What it implements").expect("a 'What it implements' section");
+        let at = text.find("## What it simulates").expect("a 'What it simulates' section");
         let end = text[at + 3..].find("\n## ").map(|e| e + at + 3).unwrap_or(text.len());
         text[at..end].to_string()
     };
@@ -174,7 +260,7 @@ fn link_targets(text: &str) -> Vec<String> {
 }
 
 /// Pages GitHub serves for every repository; they are not files in it.
-const GITHUB_ROUTES: &[&str] = &["../../releases", "../../actions/workflows/ci.yml", "../../actions/workflows/ci.yml/badge.svg"];
+const GITHUB_ROUTES: &[&str] = &["../../releases", "../../issues", "../../actions/workflows/ci.yml", "../../actions/workflows/ci.yml/badge.svg"];
 
 /// Every relative link in `file` (relative to the repo root) must exist.
 fn check_links(root: &std::path::Path, file: &str) -> Vec<String> {
@@ -254,20 +340,60 @@ fn every_command_in_the_table_is_in_help() {
         seen += 1;
     }
     assert!(seen >= 7, "expected the Commands table, found {seen} rows");
+    // Run D2 (T5): and the other way round, every command in help has a row.
+    let commands = help.split("\nCommands\n").nth(1).expect("a Commands list in help");
+    for line in commands.lines().take_while(|l| l.starts_with("  ")) {
+        let name = line.split_whitespace().next().unwrap();
+        assert!(table.iter().any(|r| r.starts_with(&format!("| `{name}`"))), "README Commands has no row for {name}");
+    }
 }
 
+fn start_screen() -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_riscvsim"))
+        .env("RISCVSIM_NO_UPDATE_CHECK", "1")
+        .env("NO_COLOR", "1")
+        .env("COLUMNS", "80")
+        .env("LANG", "en_US.UTF-8")
+        .env_remove("CLICOLOR_FORCE")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run riscvsim");
+    String::from_utf8(out.stdout).expect("utf-8")
+}
+
+// Replaces "tui_screen_is_the_captured_asset" (run D2, T3): the README no
+// longer shows the tui text capture; its picture is assets/demo.svg, drawn
+// by frontend/scripts/build-readme-assets.mjs from the captured CLI output.
+// Every line of text in it must be a line `riscvsim` or `riscvsim demo`
+// prints today, so a version bump or a wording change shows up here.
 #[test]
-fn tui_screen_is_the_captured_asset() {
+fn demo_image_is_the_real_cli_output() {
     let Some(root) = repo_root() else { return };
-    let Some(text) = readme() else { return };
-    let Ok(asset) = std::fs::read_to_string(root.join(".github/assets/tui-100x30.txt")) else {
-        eprintln!("note: no tui capture; skipping");
-        return;
-    };
-    let shown = block_after(&text, "### The interactive simulator");
-    assert_eq!(shown.trim_end(), asset.trim_end(), "README tui block differs from .github/assets/tui-100x30.txt");
-    assert!(asset.lines().all(|l| l.chars().count() <= 100), "the capture is 100 columns wide");
-    assert!(asset.contains("riscvsim v") && asset.contains("EX/MEM"));
+    let svg = std::fs::read_to_string(root.join("assets/demo.svg")).expect("assets/demo.svg");
+    let real = format!("{}\n{}", start_screen(), demo_piped());
+    let real: Vec<&str> = real.lines().collect();
+    let open = "xml:space=\"preserve\">";
+    let mut texts = Vec::new();
+    let mut rest = svg.as_str();
+    while let Some(at) = rest.find(open) {
+        let after = &rest[at + open.len()..];
+        let end = after.find("</text>").expect("text ends");
+        texts.push(after[..end].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"));
+        rest = &after[end..];
+    }
+    assert!(texts.len() > 20, "demo.svg shows the start screen and the demo");
+    for t in &texts {
+        if let Some(cmd) = t.strip_prefix("$ ") {
+            assert!(cmd == "riscvsim" || cmd == "riscvsim demo", "unexpected command in demo.svg: {cmd}");
+        } else {
+            assert!(real.contains(&t.as_str()), "demo.svg line is not real output; rerun node scripts/capture-terminal.mjs and node scripts/build-readme-assets.mjs in frontend/: {t}");
+        }
+    }
+    let version = format!("riscvsim v{}", env!("CARGO_PKG_VERSION"));
+    assert!(texts.iter().any(|t| t.starts_with(&version)), "demo.svg shows {version}");
+    for logo in ["assets/logo-light.svg", "assets/logo-dark.svg"] {
+        assert!(root.join(logo).is_file(), "{logo} is missing");
+    }
 }
 
 #[test]

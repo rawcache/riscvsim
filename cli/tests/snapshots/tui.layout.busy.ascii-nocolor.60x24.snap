@@ -1,4 +1,4 @@
- >_ riscvsim v0.2.0  *  array-sum.s  *  cycle 5          x
+ >_ riscvsim v0.3.0  *  array-sum.s  *  cycle 5          x
 +----------------------------------------------------------+
 |  Pipeline    Registers + Memory                          |
 | IF  lw t3, 0(t0)                              0x00000010 |

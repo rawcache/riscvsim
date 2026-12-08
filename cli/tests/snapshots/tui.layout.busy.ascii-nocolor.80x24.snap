@@ -1,4 +1,4 @@
- >_ riscvsim v0.2.0  *  array-sum.s  *  cycle 5  *  pc 0x00000014            x
+ >_ riscvsim v0.3.0  *  array-sum.s  *  cycle 5  *  pc 0x00000014            x
 + source * array-sum.s ------++------------------------------------------------+
 |  2 .data                   ||  Pipeline    Registers + Memory                |
 |  3 readings: .word 12, 7, .|| IF  lw t3, 0(t0)                    0x00000010 |

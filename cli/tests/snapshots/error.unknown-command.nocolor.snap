@@ -1,4 +1,4 @@
 error: unknown command 'completion'
   → did you mean 'riscvsim completions'?
-  commands: run, demo, tui, translate, serve, doctor, completions
+  commands: run, demo, tui, translate, serve, mcp, doctor, completions
   riscvsim --help for more

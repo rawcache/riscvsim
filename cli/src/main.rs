@@ -5,6 +5,7 @@
 //!   riscvsim tui [file.s] [--xlen=32|64] [--tour]
 //!   riscvsim translate --from LANG --to LANG <file> [-o out]
 //!   riscvsim serve [file.s] [--port N] [--no-open] [-v]
+//!   riscvsim mcp
 //!   riscvsim doctor
 //!
 //! All commands run the exact same sim-engine pipeline the browser
@@ -29,6 +30,7 @@ mod diag;
 mod explain;
 mod lessons;
 mod machine;
+mod mcp;
 mod demo;
 mod doctor;
 mod progress;
@@ -55,12 +57,32 @@ pub const EXIT_ASSEMBLY: u8 = 1;
 // Help, home screen, version
 // ---------------------------------------------------------------------------
 
+/// The logo on the home screen: four rows of upper half blocks cut from an
+/// ellipse and slanted on the left, each 24 columns, with the name beside
+/// row 1 and the version beside row 2. Uncolored, trailing spaces trimmed.
+fn logo_rows() -> [String; 4] {
+    let beside = ["", "   studyriscv", &format!("   riscvsim {VERSION}"), ""].map(String::from);
+    std::array::from_fn(|r| {
+        let shape: String = (0..24)
+            .map(|c| {
+                let x = (c as f64 + 0.5 - 12.0) / 12.0;
+                let y = (r as f64 + 0.25 - 2.0) / 2.25;
+                if x * x + y * y <= 1.0 && c as f64 >= 2.0 + r as f64 * 3.5 { '\u{2580}' } else { ' ' }
+            })
+            .collect();
+        format!("{shape}{}", beside[r]).trim_end().to_string()
+    })
+}
+
 /// Shown for `riscvsim` with no arguments when there is no interactive
 /// terminal (on a terminal, the interactive session opens instead).
 fn home_text(p: &Paint) -> String {
     let dot = p.dot();
+    // Without UTF-8, the same shape in ASCII.
+    let [r0, r1, r2, r3] = logo_rows().map(|r| if p.unicode { r } else { r.replace('\u{2580}', "=") });
+    let r3 = p.success(&r3);
     format!(
-        "{name} {ver} {dot} a RISC-V simulator with a real 5-stage pipeline
+        "{r0}\n{r1}\n{r2}\n{r3}\n\n{name} {ver} {dot} a RISC-V simulator with a real 5-stage pipeline
 
 Runs RV32IM and RV64IM programs cycle by cycle: forwarding, load-use
 stalls and branch prediction, the same engine as studyriscv.com.
@@ -69,6 +91,7 @@ stalls and branch prediction, the same engine as studyriscv.com.
   {c1}            six short lessons on the pipeline, no files needed
   {c2}      run your program, print registers and stats
   {c3}             step through the pipeline interactively
+  {c4}             let an AI agent drive the simulator
 
 {help} riscvsim --help {dot} riscvsim <command> --help {dot} {DOCS_URL}",
         name = p.bold("riscvsim"),
@@ -77,6 +100,7 @@ stalls and branch prediction, the same engine as studyriscv.com.
         c1 = p.status("riscvsim demo"),
         c2 = p.status("riscvsim run prog.s"),
         c3 = p.status("riscvsim tui"),
+        c4 = p.status("riscvsim mcp"),
         help = p.bold("Help:"),
     )
 }
@@ -107,6 +131,7 @@ fn help_text(p: &Paint) -> String {
   tui          interactive simulator: step, rewind, watch the pipeline
   translate    a documented subset of C, C++ and Rust to assembly, and back
   serve        the browser simulator on this computer, no account needed
+  mcp          let an AI agent drive the simulator
   doctor       check the install, PATH copies and updates
   completions  tab completion for bash, zsh or fish
 
@@ -341,6 +366,33 @@ Prints a completion script for riscvsim's commands, options and values.
     )
 }
 
+fn mcp_help(p: &Paint) -> String {
+    format!(
+        "{title} {dot} let an AI agent drive the simulator
+
+{usage}
+  riscvsim mcp
+
+A Model Context Protocol server for MCP clients such as AI coding agents:
+JSON-RPC 2.0 on stdin and stdout, one message per line. You do not type
+into it; add it to your client and the agent can call three tools on the
+same engine as riscvsim run:
+
+  assemble   assemble a program, or show its errors with line numbers
+  run        run it: final registers, cycles, CPI, stalls, flushes
+  check      compare final registers with expected values, like --expect
+
+Programs run on this computer; nothing is uploaded.
+
+{examples}
+  claude mcp add riscvsim -- riscvsim mcp",
+        dot = p.dot(),
+        title = p.bold("riscvsim mcp"),
+        usage = p.bold("Usage"),
+        examples = p.bold("Examples"),
+    )
+}
+
 fn doctor_help(p: &Paint) -> String {
     format!(
         "{title} {dot} check this riscvsim install
@@ -431,6 +483,7 @@ const CLI: &[CommandDef] = &[
     CommandDef { name: "tui", about: "the interactive simulator", flags: TUI_FLAGS, operand: Operand::File, help: tui_help, run: cmd_tui },
     CommandDef { name: "translate", about: "a subset of C, C++ and Rust to assembly, and back", flags: TRANSLATE_FLAGS, operand: Operand::File, help: translate_help, run: cmd_translate },
     CommandDef { name: "serve", about: "the browser simulator on this computer", flags: SERVE_FLAGS, operand: Operand::File, help: serve_help, run: cmd_serve },
+    CommandDef { name: "mcp", about: "let an AI agent drive the simulator", flags: NO_FLAGS, operand: Operand::None, help: mcp_help, run: cmd_mcp },
     CommandDef { name: "doctor", about: "check the install and updates", flags: NO_FLAGS, operand: Operand::None, help: doctor_help, run: cmd_doctor },
     CommandDef { name: "completions", about: "shell completion script", flags: NO_FLAGS, operand: Operand::Shell, help: completions_help, run: cmd_completions },
 ];
@@ -452,6 +505,17 @@ fn command_list() -> String {
 
 fn cmd_doctor(_: &Args) -> ExitCode {
     doctor::run(VERSION)
+}
+
+fn cmd_mcp(args: &Args) -> ExitCode {
+    if !args.positionals.is_empty() {
+        return usage_error_with(
+            "mcp takes no arguments",
+            Some("claude mcp add riscvsim -- riscvsim mcp"),
+            Some("riscvsim mcp --help explains how MCP clients use it"),
+        );
+    }
+    mcp::serve()
 }
 
 /// Values a flag accepts, for completion.
@@ -888,25 +952,13 @@ fn json_report(source: &str, opts: &run::RunOpts) -> ExitCode {
 
 /// The `expect` array: one object per check with its result.
 fn expect_json(checks: &[run::Check], registers: &[String], xlen: u32) -> (serde_json::Value, bool) {
-    let mut all = true;
-    let items = checks
-        .iter()
-        .map(|c| {
-            let actual = registers
-                .get(c.reg as usize)
-                .and_then(|h| u64::from_str_radix(h.trim_start_matches("0x"), 16).ok())
-                .unwrap_or(0);
-            let pass = c.matches(actual, xlen);
-            all &= pass;
-            serde_json::json!({
-                "register": c.name,
-                "expected": c.text,
-                "actual": c.show_actual(actual, xlen),
-                "pass": pass,
-            })
-        })
-        .collect();
-    (serde_json::Value::Array(items), all)
+    let regs: [u64; 32] = std::array::from_fn(|i| {
+        registers
+            .get(i)
+            .and_then(|h| u64::from_str_radix(h.trim_start_matches("0x"), 16).ok())
+            .unwrap_or(0)
+    });
+    run::check_results(checks, &regs, xlen)
 }
 
 /// The run result with `"expect": [...]` as its last field; every other
@@ -1348,6 +1400,7 @@ mod tests {
             ("serve", serve_help(&p)),
             ("translate", translate_help(&p)),
             ("doctor", doctor_help(&p)),
+            ("mcp", mcp_help(&p)),
             ("completions", completions_help(&p)),
         ] {
             for line in text.lines() {
@@ -1358,8 +1411,45 @@ mod tests {
                 assert!(text.contains("Examples"), "{name} help needs examples");
             }
         }
-        // the home screen is short: what it is, three commands, where to get help
-        assert!(home_text(&p).lines().count() <= 12);
+        // the home screen is short: the logo, then what it is, four
+        // commands, where to get help
+        assert!(home_text(&p).lines().count() <= 5 + 12);
+    }
+
+    #[test]
+    fn logo_rows_follow_the_ellipse() {
+        // Recompute independently: inside the ellipse and right of the slant.
+        let mut want = Vec::new();
+        for r in 0..4 {
+            let mut row = String::new();
+            for c in 0..24 {
+                let dx = (c as f64 + 0.5 - 12.0) / 12.0;
+                let dy = (r as f64 + 0.25 - 2.0) / 2.25;
+                let inside = dx.powi(2) + dy.powi(2) <= 1.0 && (c as f64) >= 2.0 + 3.5 * r as f64;
+                row.push(if inside { '\u{2580}' } else { ' ' });
+            }
+            assert_eq!(row.chars().count(), 24);
+            match r {
+                1 => row.push_str("   studyriscv"),
+                2 => row.push_str(&format!("   riscvsim {}", env!("CARGO_PKG_VERSION"))),
+                _ => {}
+            }
+            want.push(row.trim_end().to_string());
+        }
+        let got = logo_rows();
+        assert_eq!(got.to_vec(), want);
+        let block = |n: usize| "\u{2580}".repeat(n);
+        assert_eq!(got[0], format!("    {}", block(16)));
+        assert_eq!(got[1], format!("      {}    studyriscv", block(17)));
+        assert_eq!(got[2], format!("         {}   riscvsim {VERSION}", block(15)));
+        assert_eq!(got[3], format!("             {}", block(9)));
+        // the home screen starts with it; only the last row is colored
+        let plain = home_text(&Paint::fixed(false, true));
+        assert!(plain.starts_with(&format!("{}\n\nriscvsim v{VERSION}", got.join("\n"))));
+        let color = home_text(&Paint::fixed(true, true));
+        assert!(color.starts_with(&format!("{}\n{}\n{}\n\x1b[32m{}\x1b[0m\n", got[0], got[1], got[2], got[3])));
+        assert!(plain.contains("  riscvsim mcp             let an AI agent drive the simulator\n"));
+        assert!(home_text(&Paint::fixed(false, false)).is_ascii());
     }
 
     #[test]
@@ -1428,7 +1518,7 @@ mod tests {
                 assert!(script.contains(c.name), "{} missing from completions", c.name);
             }
         }
-        assert_eq!(help, "commands: run, demo, tui, translate, serve, doctor, completions\nriscvsim --help for more");
+        assert_eq!(help, "commands: run, demo, tui, translate, serve, mcp, doctor, completions\nriscvsim --help for more");
         for (name, color) in [("nocolor", false), ("color", true)] {
             let p = Paint::fixed(color, true);
             let text = usage_text(&p, &message, hint.as_deref(), Some(&help));

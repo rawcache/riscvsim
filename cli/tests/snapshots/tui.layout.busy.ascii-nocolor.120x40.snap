@@ -1,4 +1,4 @@
- >_ riscvsim v0.2.0  *  array-sum.s  *  cycle 5  *  pc 0x00000014                                                    x
+ >_ riscvsim v0.3.0  *  array-sum.s  *  cycle 5  *  pc 0x00000014                                                    x
 + source * array-sum.s ----------------------++------------------------------------------------------------------------+
 |  1 # sum four words from memory into a0    ||  Pipeline    Registers + Memory                                        |
 |  2 .data                                   ||+IF*Fetch----+ +ID*Decode--+ +EX*Execute--+ +MEM*Memory-+ +WB*Writeback+|

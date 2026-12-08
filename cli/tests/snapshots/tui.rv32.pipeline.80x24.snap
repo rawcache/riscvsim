@@ -1,4 +1,4 @@
- ❯_ riscvsim v0.2.0  ·  add-forward.s  ·  cycle 4  ·  pc 0x0000000c          ✕
+ ❯_ riscvsim v0.3.0  ·  add-forward.s  ·  cycle 4  ·  pc 0x0000000c          ✕
 ╭ source · add-forward.s ────╮╭────────────────────────────────────────────────╮
 │  1 # each add uses the pre…││  Pipeline    Registers · Memory                │
 │  2 addi x1, x0, 5 ‹MEM›    ││ IF  —                                          │

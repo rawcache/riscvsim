@@ -1,4 +1,4 @@
- ╭ riscvsim v0.2.0 ───────────────────────────────────────╮
+ ╭ riscvsim v0.3.0 ───────────────────────────────────────╮
  │                                                        │
  │                  Welcome to riscvsim!                  │
  │                                                        │
@@ -14,7 +14,7 @@
  │ · /help       every command                            │
  │ · ?           keyboard shortcuts                       │
  │                                                        │
- │v0.2.0 | RV32IM 5-stage pipeline                        │
+ │v0.3.0 | RV32IM 5-stage pipeline                        │
  │file: add-forward.s                                     │
  │cwd: projects/riscv                                     │
  ╰────────────────────────────────────────────────────────╯

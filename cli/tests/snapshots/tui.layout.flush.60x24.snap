@@ -1,4 +1,4 @@
- ❯_ riscvsim v0.2.0  ·  branch-loop.s  ·  cycle 7        ✕
+ ❯_ riscvsim v0.3.0  ·  branch-loop.s  ·  cycle 7        ✕
 ╭──────────────────────────────────────────────────────────╮
 │  Pipeline    Registers · Memory                          │
 │ IF  —                                                    │

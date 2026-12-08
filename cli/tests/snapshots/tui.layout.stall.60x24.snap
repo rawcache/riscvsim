@@ -1,4 +1,4 @@
- ❯_ riscvsim v0.2.0  ·  load-use.s  ·  cycle 6           ✕
+ ❯_ riscvsim v0.3.0  ·  load-use.s  ·  cycle 6           ✕
 ╭──────────────────────────────────────────────────────────╮
 │  Pipeline    Registers · Memory                          │
 │ IF  —                                                    │

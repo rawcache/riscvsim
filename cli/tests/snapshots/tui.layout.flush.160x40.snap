@@ -1,4 +1,4 @@
- ❯_ riscvsim v0.2.0  ·  branch-loop.s  ·  cycle 7  ·  pc 0x00000008                                                                                          ✕
+ ❯_ riscvsim v0.3.0  ·  branch-loop.s  ·  cycle 7  ·  pc 0x00000008                                                                                          ✕
 ╭ source · branch-loop.s ───────────────────────────────────╮╭─────────────────────────────────────────────────────────────────────────────────────────────────╮
 │  1 # a 3x loop: the predictor misses cold, learns, then m…││  Pipeline    Registers · Memory                                                                 │
 │  2 addi x1, x0, 3                                         ││╭IF·Fetch─────────╮ ╭ID·Decode───────╮ ╭EX·Execute───────╮ ╭MEM·Memory──────╮ ╭WB·Writeback─────╮│

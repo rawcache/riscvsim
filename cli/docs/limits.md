@@ -5,7 +5,7 @@ lists below are checked against the engine's constants by
 `cli/tests/readme_cli.rs`, so they cannot drift silently.
 
 See also: [architecture](architecture.md) · [testing](testing.md) ·
-[lessons](lessons.md) · [README](../../README.md#limits)
+[lessons](lessons.md) · [README](../../README.md#what-it-simulates)
 
 ## Instruction set
 

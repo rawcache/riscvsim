@@ -4,7 +4,7 @@ Three Rust projects share one engine. Each is its own Cargo project with its
 own `Cargo.lock`; there is deliberately no root workspace.
 
 See also: [testing](testing.md) · [limits](limits.md) ·
-[lessons](lessons.md) · [README](../../README.md#how-it-works)
+[lessons](lessons.md) · [README](../../README.md#what-it-simulates)
 
 ```mermaid
 flowchart LR

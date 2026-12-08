@@ -1,4 +1,4 @@
-<1>riscvsim<0> <90>v0.2.0<0> · RISC-V (RV32IM / RV64IM) 5-stage pipeline simulator
+<1>riscvsim<0> <90>v0.3.0<0> · RISC-V (RV32IM / RV64IM) 5-stage pipeline simulator
 
 <1>Usage<0>
   riscvsim                      interactive session (on a terminal)
@@ -10,6 +10,7 @@
   tui          interactive simulator: step, rewind, watch the pipeline
   translate    a documented subset of C, C++ and Rust to assembly, and back
   serve        the browser simulator on this computer, no account needed
+  mcp          let an AI agent drive the simulator
   doctor       check the install, PATH copies and updates
   completions  tab completion for bash, zsh or fish
 

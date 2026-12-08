@@ -2,9 +2,10 @@
 //! plus a one-glance summary. Shared by RV32 and RV64 through `Machine`.
 
 use crate::diag::Diagnostic;
+use crate::machine::Machine as Loaded;
 use crate::progress::{self, Status};
 use crate::term::{self, group_thousands, Paint};
-use sim_engine::{assemble, assemble64, Pipeline, Pipeline64};
+use sim_engine::{Pipeline, Pipeline64};
 use std::process::ExitCode;
 
 pub const ABI_NAMES: [&str; 32] = [
@@ -17,6 +18,7 @@ pub struct Totals {
     pub cycles: u64,
     pub instructions: u64,
     pub stalls: u64,
+    pub flushes: u64,
     pub mispredictions: u64,
 }
 
@@ -58,6 +60,7 @@ macro_rules! impl_machine {
                     cycles: s.cycles,
                     instructions: s.instructions,
                     stalls: s.stalls,
+                    flushes: s.flushes,
                     mispredictions: s.mispredictions,
                 }
             }
@@ -195,6 +198,27 @@ pub fn check_lines(checks: &[Check], regs: &[u64; 32], xlen: u32, p: &Paint) -> 
     (lines, all)
 }
 
+/// The `--expect` results as JSON, one object per check, and whether all
+/// passed. Shared by `run --json` and `riscvsim mcp`.
+pub fn check_results(checks: &[Check], regs: &[u64; 32], xlen: u32) -> (serde_json::Value, bool) {
+    let mut all = true;
+    let items = checks
+        .iter()
+        .map(|c| {
+            let actual = regs[c.reg as usize];
+            let pass = c.matches(actual, xlen);
+            all &= pass;
+            serde_json::json!({
+                "register": c.name,
+                "expected": c.text,
+                "actual": c.show_actual(actual, xlen),
+                "pass": pass,
+            })
+        })
+        .collect();
+    (serde_json::Value::Array(items), all)
+}
+
 /// Parse a register for `--watch`: `x5`, `t0`, `a0`, `fp` or a number.
 pub fn parse_register(name: &str) -> Option<u8> {
     let n = name.trim().to_ascii_lowercase();
@@ -287,39 +311,67 @@ pub fn cmd(opts: RunOpts) -> ExitCode {
 
 /// Run in-memory source (`riscvsim demo`, or a file already read).
 pub fn cmd_source(name: &str, source: &str, opts: &RunOpts) -> ExitCode {
-    let (source, name) = (source.to_string(), name.to_string());
-    if opts.xlen == 64 {
-        match assemble64(&source) {
-            Ok(program) => {
-                let n = program.instrs.len();
-                execute(Pipeline64::new(program), n, &name, opts)
-            }
-            Err(errors) => {
-                let errs: Vec<_> = errors.into_iter().map(|e| (e.line, e.message)).collect();
-                print_diagnostics(&opts.path, &source, &errs);
-                ExitCode::from(crate::EXIT_ASSEMBLY)
+    match crate::machine::build(source, opts.xlen) {
+        Ok(a) => {
+            let n = a.listing.len();
+            match a.machine {
+                Loaded::Rv32(m) => execute(m, n, name, opts),
+                Loaded::Rv64(m) => execute(m, n, name, opts),
             }
         }
-    } else {
-        match assemble(&source) {
-            Ok(program) => {
-                let n = program.instrs.len();
-                execute(Pipeline::new(program), n, &name, opts)
-            }
-            Err(errors) => {
-                let errs: Vec<_> = errors.into_iter().map(|e| (e.line, e.message)).collect();
-                print_diagnostics(&opts.path, &source, &errs);
-                ExitCode::from(crate::EXIT_ASSEMBLY)
-            }
+        Err(errs) => {
+            print_diagnostics(&opts.path, source, &errs);
+            ExitCode::from(crate::EXIT_ASSEMBLY)
         }
     }
 }
 
-enum Outcome {
+/// How a run ended.
+#[derive(Debug)]
+pub enum Outcome {
     Complete,
     Fault(String),
     Limit,
     Interrupted,
+}
+
+/// The end of a halted run: complete, or the engine's fault message.
+fn halt_outcome<M: Machine>(m: &M) -> Outcome {
+    match m.halt() {
+        Some(("complete", _)) => Outcome::Complete,
+        Some((_, message)) => Outcome::Fault(message),
+        None => Outcome::Complete,
+    }
+}
+
+/// A finished run without output, for `riscvsim mcp`.
+pub struct Finished {
+    /// Instructions in the assembled program.
+    pub program_len: usize,
+    pub initial: [u64; 32],
+    pub regs: [u64; 32],
+    pub totals: Totals,
+    pub outcome: Outcome,
+}
+
+/// Assemble and run `source` to the end or `limit` cycles, printing
+/// nothing: the same loader, engine and stop rules as `riscvsim run`.
+pub fn run_quiet(source: &str, xlen: u32, limit: u64) -> Result<Finished, Vec<(usize, String)>> {
+    let a = crate::machine::build(source, xlen)?;
+    let n = a.listing.len();
+    Ok(match a.machine {
+        Loaded::Rv32(m) => finish(m, n, limit),
+        Loaded::Rv64(m) => finish(m, n, limit),
+    })
+}
+
+fn finish<M: Machine>(mut m: M, program_len: usize, limit: u64) -> Finished {
+    let initial = m.regs();
+    while !m.halted() && m.cycles() < limit {
+        m.step_cycle();
+    }
+    let outcome = if m.halted() { halt_outcome(&m) } else { Outcome::Limit };
+    Finished { program_len, initial, regs: m.regs(), totals: m.totals(), outcome }
 }
 
 fn execute<M: Machine>(mut m: M, n_instrs: usize, name: &str, opts: &RunOpts) -> ExitCode {
@@ -387,11 +439,7 @@ fn execute<M: Machine>(mut m: M, n_instrs: usize, name: &str, opts: &RunOpts) ->
     if opts.verbose {
         println!();
     }
-    let outcome = outcome.unwrap_or_else(|| match m.halt() {
-        Some(("complete", _)) => Outcome::Complete,
-        Some((_, message)) => Outcome::Fault(message),
-        None => Outcome::Complete,
-    });
+    let outcome = outcome.unwrap_or_else(|| halt_outcome(&m));
 
     let final_regs = m.regs();
     for line in register_table(&initial, &final_regs, M::XLEN, &p) {
@@ -626,7 +674,7 @@ mod tests {
 
     #[test]
     fn summary_wraps_at_separators() {
-        let t = Totals { cycles: 1_000_000, instructions: 999_994, stalls: 0, mispredictions: 1 };
+        let t = Totals { cycles: 1_000_000, instructions: 999_994, stalls: 0, flushes: 0, mispredictions: 1 };
         let lines = summary_lines(&t, &Paint::fixed(false, true), 78);
         assert_eq!(lines.len(), 2);
         assert!(lines.iter().all(|l| l.chars().count() <= 78));
@@ -635,7 +683,7 @@ mod tests {
 
     #[test]
     fn summary_has_cpi() {
-        let t = Totals { cycles: 14, instructions: 6, stalls: 1, mispredictions: 0 };
+        let t = Totals { cycles: 14, instructions: 6, stalls: 1, flushes: 0, mispredictions: 0 };
         assert_eq!(
             summary_line(&t, &Paint::fixed(false, true)),
             "14 cycles · 6 instructions · CPI 2.33 · 1 stall · 0 mispredictions"

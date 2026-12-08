@@ -12,7 +12,12 @@ existing release or asset.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
 ### Added
+- Added `riscvsim mcp`, an MCP server so AI agents can assemble, run and
+  check programs.
+- Added the logo banner to the `riscvsim` start screen.
 - Pipeline snapshots now include per-stage latch contents
 - `riscvsim demo`: a six-lesson course on the pipeline (first instructions,
   waiting for memory, forwarding, wrong branch guesses, loops, 64-bit
