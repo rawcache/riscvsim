@@ -107,6 +107,26 @@ pub struct LogEntry {
     pub text: String,
 }
 
+/// Where animations read the time. The live app uses the real clock. Unit
+/// tests freeze it, so a frame shows every animation at its first instant
+/// and never depends on how fast (or how busy) the machine running them is.
+#[derive(Clone, Copy, Debug)]
+pub enum Clock {
+    Live,
+    /// Only unit tests construct this one.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Frozen(Instant),
+}
+
+impl Clock {
+    pub fn now(self) -> Instant {
+        match self {
+            Clock::Live => Instant::now(),
+            Clock::Frozen(at) => at,
+        }
+    }
+}
+
 /// A forwarded value traveling between pipeline stages.
 pub struct FwdAnim {
     /// "exmem" or "memwb"
@@ -127,8 +147,7 @@ pub struct Anims {
 }
 
 impl Anims {
-    fn note_snapshot(&mut self, snap: &Snapshot, animate: bool) {
-        let now = Instant::now();
+    fn note_snapshot(&mut self, snap: &Snapshot, animate: bool, now: Instant) {
         for (i, st) in snap.stages.iter().enumerate().take(5) {
             let pc = if st.state == StageState::Normal {
                 st.pc
@@ -163,8 +182,7 @@ impl Anims {
         *self = Anims::default();
     }
 
-    pub fn active(&self) -> bool {
-        let now = Instant::now();
+    pub fn active(&self, now: Instant) -> bool {
         let within = |t: Instant, ms: u64| now.duration_since(t).as_millis() < ms as u128;
         self.reg_flash.iter().any(|(_, t)| within(*t, REG_FLASH_MS))
             || self
@@ -257,6 +275,8 @@ pub struct App {
     pub update_status: crate::update::StatusSlot,
     pub install_method: crate::doctor::InstallMethod,
     pub working_dir: String,
+    /// The time animations (and the frames that show them) are drawn at.
+    pub clock: Clock,
     last_update_check: Instant,
     pub command_input: String,
     pub prompt_active: bool,
@@ -293,8 +313,24 @@ impl App {
         update_status: crate::update::StatusSlot,
         install_method: crate::doctor::InstallMethod,
     ) -> Self {
+        // Everything a frame reads from the machine it runs on: the
+        // terminal's capabilities (TERM, LANG, NO_COLOR...), the clock and
+        // the working directory. Unit tests get fixed values instead, so a
+        // committed snapshot renders the same on every OS, terminal,
+        // checkout path and runner speed.
+        #[cfg(not(test))]
+        let (caps, clock, working_dir) = (
+            Caps::detect(),
+            Clock::Live,
+            std::env::current_dir()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|_| "working directory unavailable".into()),
+        );
+        #[cfg(test)]
+        let (caps, clock, working_dir) =
+            (Caps { color: true, unicode: true }, Clock::Frozen(Instant::now()), String::from("projects/riscv"));
         Self {
-            caps: Caps::detect(),
+            caps,
             file_path,
             file_name,
             source,
@@ -323,9 +359,8 @@ impl App {
             },
             update_status,
             install_method,
-            working_dir: std::env::current_dir()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|_| "working directory unavailable".into()),
+            working_dir,
+            clock,
             last_update_check: Instant::now(),
             command_input: String::new(),
             history: Vec::new(),
@@ -445,7 +480,7 @@ impl App {
             self.push_log(kind, text, kind == "instr");
             self.log_seen = seq + 1;
         }
-        self.anims.note_snapshot(&snap, animate);
+        self.anims.note_snapshot(&snap, animate, self.clock.now());
         if snap.halted {
             self.stop_running();
             if let Some(halt) = &snap.halt {
@@ -894,7 +929,7 @@ impl App {
 
     /// How long the event loop may sleep before the next frame is needed.
     pub fn tick_timeout(&self) -> Duration {
-        if !matches!(self.gate, Gate::Done) || self.running || self.anims.active() {
+        if !matches!(self.gate, Gate::Done) || self.running || self.anims.active(self.clock.now()) {
             Duration::from_millis(33)
         } else {
             Duration::from_millis(250)

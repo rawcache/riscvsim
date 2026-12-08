@@ -267,13 +267,16 @@ fn suggest_file(path: &str) -> Option<String> {
     let p = std::path::Path::new(path);
     let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
     let want = p.file_name()?.to_string_lossy().to_string();
-    let names: Vec<String> = std::fs::read_dir(dir)
+    // Sorted before the cap, so the suggestion does not depend on the order
+    // the file system happens to list the directory in.
+    let mut names: Vec<String> = std::fs::read_dir(dir)
         .ok()?
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
         .map(|e| e.file_name().to_string_lossy().to_string())
-        .take(500)
         .collect();
+    names.sort();
+    names.truncate(500);
     let best = crate::diag::closest(&want, names.iter().map(String::as_str))?;
     Some(if dir == std::path::Path::new(".") && p.parent().is_none_or(|d| d.as_os_str().is_empty()) {
         best.to_string()

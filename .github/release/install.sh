@@ -50,9 +50,6 @@ case "$(uname -m)" in
   x86_64|amd64) cpu=x86_64 ;;
   *) fail "there is no prebuilt riscvsim for this CPU ($(uname -m)). Build it: cargo install --path cli" ;;
 esac
-if [ "$os" = linux ] && [ "$cpu" = arm64 ]; then
-  fail "there is no prebuilt riscvsim for Linux on ARM yet. Build it: cargo install --path cli"
-fi
 asset="riscvsim-$os-$cpu.tar.gz"
 ok "found your system: $os, $cpu"
 

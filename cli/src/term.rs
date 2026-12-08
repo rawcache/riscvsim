@@ -215,9 +215,25 @@ impl Paint {
     }
 }
 
+/// Terminal columns `s` takes up. Every width in the program and its tests
+/// goes through this one function. It is the measure ratatui lays cells out
+/// with (unicode-width 0.2, via `Span::width`), so text we measure and text
+/// ratatui draws always agree. (ratatui also links unicode-width 0.1 through
+/// unicode-truncate; nothing here calls that one.)
+pub fn text_width(s: &str) -> usize {
+    ratatui::text::Span::raw(s).width()
+}
+
+/// Columns one character takes up, measured like [`text_width`].
+pub fn char_width(c: char) -> usize {
+    let mut buf = [0u8; 4];
+    text_width(c.encode_utf8(&mut buf))
+}
+
 /// Visible width of a string that may contain our SGR escapes.
 pub fn visible_width(s: &str) -> usize {
     let mut n = 0;
+    let mut run = String::new();
     let mut in_esc = false;
     for c in s.chars() {
         if in_esc {
@@ -225,12 +241,14 @@ pub fn visible_width(s: &str) -> usize {
                 in_esc = false;
             }
         } else if c == '\x1b' {
+            n += text_width(&run);
+            run.clear();
             in_esc = true;
         } else {
-            n += 1;
+            run.push(c);
         }
     }
-    n
+    n + text_width(&run)
 }
 
 /// Thousands separators: 1234567 -> "1,234,567".
@@ -251,7 +269,7 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur = String::new();
     for word in text.split_whitespace() {
-        let need = if cur.is_empty() { word.chars().count() } else { cur.chars().count() + 1 + word.chars().count() };
+        let need = if cur.is_empty() { text_width(word) } else { text_width(&cur) + 1 + text_width(word) };
         if need > width && !cur.is_empty() {
             lines.push(std::mem::take(&mut cur));
         }
@@ -279,7 +297,7 @@ pub fn wrap_at_most(text: &str, width: usize, max_lines: usize, unicode: bool) -
     let mut last = String::new();
     for word in rest.split_whitespace() {
         let next = if last.is_empty() { word.to_string() } else { format!("{last} {word}") };
-        if next.chars().count() + ellipsis.chars().count() > width {
+        if text_width(&next) + text_width(ellipsis) > width {
             break;
         }
         last = next;

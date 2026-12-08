@@ -292,7 +292,7 @@ in memory; press Ctrl-C to stop.
   --xlen=32|64 register width (default 32), as in riscvsim run; a file
                whose first line is # xlen=64 is RV64 too
   --port N     local port (default 4200; if it is busy, the next free
-               port is used and the panel says so)
+               port is used and the panel says so; 0 picks any free port)
   --no-open    do not open a browser, just print the address
   -v           log each request from the browser
 
@@ -1354,8 +1354,9 @@ fn cmd_serve(args: &Args) -> ExitCode {
     let port = match args.value(&["--port"]) {
         None => None,
         Some(v) => match v.parse::<u16>() {
-            Ok(n) if n > 0 => Some(n),
-            _ => return usage_error(&format!("--port must be a number from 1 to 65535, but found '{v}'")),
+            // 0 asks the system for any free port; the panel shows which.
+            Ok(n) => Some(n),
+            _ => return usage_error(&format!("--port must be a number from 0 to 65535, but found '{v}'")),
         },
     };
     let xlen = match xlen(args) {

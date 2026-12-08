@@ -15,6 +15,8 @@ use ratatui::Frame;
 use crate::machine::{self, StageState};
 use std::time::Instant;
 
+use crate::term::{char_width, text_width};
+
 // Registers are labelled x0 to x31, the names every lesson and "why"
 // line uses (ABI names such as sp appear only in run's register table).
 const STAGE_LABELS: [(&str, &str); 5] = [
@@ -87,16 +89,26 @@ impl Th {
     }
 }
 
+/// `s` cut to at most `w` columns, ending in `…` when it was cut.
 fn trunc(s: &str, w: usize) -> String {
-    if s.chars().count() <= w {
-        s.to_string()
-    } else if w <= 1 {
-        s.chars().take(w).collect()
-    } else {
-        let mut out: String = s.chars().take(w - 1).collect();
-        out.push('…');
-        out
+    if text_width(s) <= w {
+        return s.to_string();
     }
+    let keep = if w <= 1 { w } else { w - 1 };
+    let mut out = String::new();
+    let mut used = 0;
+    for c in s.chars() {
+        let cw = char_width(c);
+        if used + cw > keep {
+            break;
+        }
+        used += cw;
+        out.push(c);
+    }
+    if w > 1 {
+        out.push('…');
+    }
+    out
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
@@ -416,12 +428,12 @@ fn draw_header(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
         items.push(format!("cycle {}", snap.cycle));
         items.push(format!("pc {}", machine::addr(snap.pc)));
     }
-    let used: usize = left.iter().map(|s| s.content.chars().count()).sum();
+    let used: usize = left.iter().map(|s| text_width(&s.content)).sum();
     let room = (area.width as usize).saturating_sub(used + 4);
     let mut tail = String::new();
     for item in items {
         let next = format!("{tail}  ·  {item}");
-        if next.chars().count() > room {
+        if text_width(&next) > room {
             break;
         }
         tail = next;
@@ -462,23 +474,23 @@ fn draw_status(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
         .ok()
         .and_then(|guard| guard.clone())
         .is_some_and(|status| status.update_available);
-    let used = text.chars().count() as u16 + 3;
+    let used = text_width(&text) as u16 + 3;
     let room = area.width.saturating_sub(used);
     let hints = footer_hints(th, room as usize, update_available, &app.speed().label());
-    let width = hints.iter().map(|s| s.content.chars().count()).sum::<usize>() as u16;
+    let width = hints.iter().map(|s| text_width(&s.content)).sum::<usize>() as u16;
     if width > 0 && width < room {
         let x0 = area.right() - width - 1;
         // "? help" and "q quit" stay clickable.
         let mut x = x0;
         for (i, span) in hints.iter().enumerate() {
-            let w = span.content.chars().count() as u16;
+            let w = text_width(&span.content) as u16;
             let act = match span.content.as_ref() {
                 "?" => Some(Act::Help),
                 "q" => Some(Act::Quit),
                 _ => None,
             };
             if let Some(act) = act {
-                let label_w = hints.get(i + 1).map_or(0, |s| s.content.chars().count() as u16);
+                let label_w = hints.get(i + 1).map_or(0, |s| text_width(&s.content) as u16);
                 app.hits.push(Hit { rect: Rect::new(x, area.y, w + label_w, 1), act });
             }
             x += w;
@@ -514,7 +526,7 @@ fn footer_hints(th: &Th, room: usize, update_available: bool, speed: &str) -> Ve
             spans.push(Span::styled(keys[i].0, Style::new().add_modifier(Modifier::BOLD)));
             spans.push(Span::styled(format!(" {}", keys[i].1), th.dim()));
         }
-        let w: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+        let w: usize = spans.iter().map(|s| text_width(&s.content)).sum();
         if w + 1 < room {
             best = spans;
             break;
@@ -673,7 +685,7 @@ fn draw_right(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
         } else {
             label.replace('·', "+")
         };
-        let w = label.chars().count() as u16 + 2;
+        let w = text_width(&label) as u16 + 2;
         let rect = Rect::new(x, tabs_row.y, w.min(tabs_row.right().saturating_sub(x)), 1);
         let active = app.tab == tab;
         let mut style = if active {
@@ -738,7 +750,7 @@ fn draw_pipeline_tab(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
         .spacing(1)
         .split(boxes_row);
 
-    let now = Instant::now();
+    let now = app.clock.now();
     let snap = app.snap.as_ref();
     let mut centers = [0u16; 5];
 
@@ -805,7 +817,7 @@ fn draw_pipeline_tab(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
                 lines.push(Line::styled(stage_fit(th, &text, w), Style::new()));
                 if let Some(detail) = stage.and_then(|s| s.detail.clone()) {
                     let detail = match waits_for(&detail) {
-                        Some(d) if d.chars().count() + 2 <= w => format!("! {d}"),
+                        Some(d) if text_width(&d) + 2 <= w => format!("! {d}"),
                         Some(d) => format!("! wait {}", d.trim_start_matches("waits for ")),
                         None => detail,
                     };
@@ -814,7 +826,7 @@ fn draw_pipeline_tab(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
                     lines.push(Line::from(""));
                 }
                 // The address only when it fits whole.
-                if let Some(pc) = stage.and_then(|s| s.pc).map(machine::addr).filter(|a| a.chars().count() <= w) {
+                if let Some(pc) = stage.and_then(|s| s.pc).map(machine::addr).filter(|a| text_width(&a) <= w) {
                     lines.push(Line::styled(pc, th.dim()));
                 }
             }
@@ -853,7 +865,7 @@ fn draw_pipeline_rows(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
         Constraint::Length(1),
     ])
     .areas(area);
-    let now = Instant::now();
+    let now = app.clock.now();
     let snap = app.snap.as_ref();
     let width = rows.width as usize;
     let words = f.area().width >= STAGE_WORDS_MIN;
@@ -914,14 +926,14 @@ fn draw_pipeline_rows(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
         // note beside text that keeps at least 10 columns.
         let pick = notes
             .iter()
-            .find(|(n, _)| stage_fit(th, &text, room.saturating_sub(n.chars().count() + 2)) == full)
-            .or_else(|| notes.iter().find(|(n, ns)| *ns != th.dim() && room.saturating_sub(n.chars().count() + 2) >= 10));
+            .find(|(n, _)| stage_fit(th, &text, room.saturating_sub(text_width(&n) + 2)) == full)
+            .or_else(|| notes.iter().find(|(n, ns)| *ns != th.dim() && room.saturating_sub(text_width(&n) + 2) >= 10));
         let mut shown = false;
         if let Some((n, ns)) = pick {
-            let avail = room.saturating_sub(n.chars().count() + 2);
+            let avail = room.saturating_sub(text_width(&n) + 2);
             let fitted = stage_fit(th, &text, avail);
             {
-                let pad = avail.saturating_sub(fitted.chars().count());
+                let pad = avail.saturating_sub(text_width(&fitted));
                 spans.push(Span::styled(fitted, style));
                 spans.push(Span::raw(" ".repeat(pad + 2)));
                 spans.push(Span::styled(n.clone(), *ns));
@@ -994,7 +1006,7 @@ fn draw_forward_lanes(
             let chip = format!("[{}={}]", fwd.reg, machine::signed(fwd.value, app.xlen));
             let span = src as f32 - dst as f32;
             let cx = src as f32 - p * span;
-            let start = (cx as i32 - chip.chars().count() as i32 / 2).max(dst as i32 + 1) as u16;
+            let start = (cx as i32 - text_width(&chip) as i32 / 2).max(dst as i32 + 1) as u16;
             for (k, ch) in chip.chars().enumerate() {
                 put(start + k as u16, row, &ch.to_string(), label_style);
             }
@@ -1007,7 +1019,7 @@ fn draw_forward_lanes(
             };
             let label = format!(" {} ({from}) ", fwd.reg);
             let mid = (dst + src) / 2;
-            let start = mid.saturating_sub(label.chars().count() as u16 / 2);
+            let start = mid.saturating_sub(text_width(&label) as u16 / 2);
             for (k, ch) in label.chars().enumerate() {
                 put(start + k as u16, row, &ch.to_string(), th.accent());
             }
@@ -1133,7 +1145,7 @@ fn draw_stats(f: &mut Frame, app: &App, th: &Th, area: Rect) {
     ];
     // Whole items only: drop from the right until the row fits.
     let mut keep = parts.len();
-    while keep > 1 && parts[..keep].join(sep).chars().count() > area.width as usize {
+    while keep > 1 && text_width(&parts[..keep].join(sep)) > area.width as usize {
         keep -= 1;
     }
     f.render_widget(
@@ -1149,7 +1161,7 @@ fn draw_stats(f: &mut Frame, app: &App, th: &Th, area: Rect) {
 /// How the RV64 register grid fits a width: (columns, value width).
 /// A cell is `name value` plus a two-space gap.
 fn wide_reg_grid(inner_width: usize, values: &[String]) -> (usize, usize) {
-    let vw = values.iter().map(|v| v.chars().count()).max().unwrap_or(1);
+    let vw = values.iter().map(|v| text_width(&v)).max().unwrap_or(1);
     let cell = 5 + vw + 2;
     (((inner_width + 2) / cell).clamp(1, 4), vw)
 }
@@ -1217,7 +1229,7 @@ fn draw_state_tab(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
         act: Act::RegFmt,
     });
 
-    let now = Instant::now();
+    let now = app.clock.now();
     let flash_style = |reg: u8| -> Option<Style> {
         app.anims
             .reg_flash
@@ -1278,7 +1290,7 @@ fn draw_state_tab(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
             let text = wide_values[i].clone();
             let vstyle = flash_style(i as u8).unwrap_or_default();
             spans.push(Span::styled(format!("{:>4} ", format!("x{i}")), th.dim()));
-            let pad = cell_w.saturating_sub(5 + text.chars().count());
+            let pad = cell_w.saturating_sub(5 + text_width(&text));
             spans.push(Span::styled(text, vstyle));
             spans.push(Span::raw(" ".repeat(pad)));
         }
@@ -1307,7 +1319,7 @@ fn draw_memory(f: &mut Frame, app: &mut App, th: &Th, mem_area: Rect) {
         (th.sym(" ◀ ", " < "), Act::MemPrev),
         (th.sym(" ▶ ", " > "), Act::MemNext),
     ] {
-        let w = label.chars().count() as u16;
+        let w = text_width(&label) as u16;
         let rect = Rect::new(x, inner.y, w.min(inner.right().saturating_sub(x)), 1);
         let style = if app.pressed == Some(act) {
             Style::new().add_modifier(Modifier::REVERSED)
@@ -1463,7 +1475,7 @@ fn draw_controls(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
     ];
     let mut x = row1.x + 1;
     for (label, act, enabled, primary) in buttons {
-        let w = label.chars().count() as u16;
+        let w = text_width(&label) as u16;
         if x + w >= row1.right() {
             break;
         }
@@ -1482,7 +1494,7 @@ fn draw_controls(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
     // -- row 2: speed slider · samples · hints ----------------------------
     let mut x = row2.x + 1;
     let put = |f: &mut Frame, x: u16, text: &str, style: Style| -> u16 {
-        let w = text.chars().count() as u16;
+        let w = text_width(&text) as u16;
         f.render_widget(
             Paragraph::new(Span::styled(text.to_string(), style)),
             Rect::new(x, row2.y, w, 1),
@@ -1525,7 +1537,7 @@ fn draw_controls(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
     } else {
         th.info()
     };
-    let w = sample_label.chars().count() as u16;
+    let w = text_width(&sample_label) as u16;
     if x + w < row2.right() {
         let rect = Rect::new(x, row2.y, w, 1);
         f.render_widget(Paragraph::new(Span::styled(sample_label, style)), rect);
@@ -1545,7 +1557,7 @@ fn draw_controls(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
 fn draw_sample_menu(f: &mut Frame, app: &mut App, th: &Th, controls: Rect) {
     let w = (SAMPLES
         .iter()
-        .map(|s| s.name.chars().count())
+        .map(|s| text_width(&s.name))
         .max()
         .unwrap_or(10)
         + 6) as u16;
@@ -1719,7 +1731,7 @@ press [a] Assemble to reload it.";
     } else {
         th.accent().add_modifier(Modifier::BOLD)
     };
-    let nw = next_label.chars().count() as u16;
+    let nw = text_width(&next_label) as u16;
     let next_rect = Rect::new(x, actions_y, nw, 1);
     f.render_widget(
         Paragraph::new(Span::styled(next_label, next_style)),
@@ -1753,7 +1765,7 @@ press [a] Assemble to reload it.";
         })
         .collect::<Vec<_>>()
         .join(" ");
-    let dw = dots.chars().count() as u16;
+    let dw = text_width(&dots) as u16;
     f.render_widget(
         Paragraph::new(Span::styled(dots, th.dim())),
         Rect::new(inner.right().saturating_sub(dw + 1), actions_y, dw, 1),
@@ -1764,7 +1776,7 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur = String::new();
     for word in text.split_whitespace() {
-        if !cur.is_empty() && cur.chars().count() + 1 + word.chars().count() > width {
+        if !cur.is_empty() && text_width(&cur) + 1 + text_width(&word) > width {
             lines.push(std::mem::take(&mut cur));
         }
         if !cur.is_empty() {
@@ -1846,7 +1858,18 @@ mod tests {
         t.draw(|f| draw(f, app)).unwrap();
         let buf = t.backend().buffer().clone();
         (0..h)
-            .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().trim_end().to_string())
+            .map(|y| {
+                let mut line = String::new();
+                let mut x = 0;
+                while x < w {
+                    let sym = buf[(x, y)].symbol();
+                    line.push_str(sym);
+                    // A wide character also covers the cell after it, which
+                    // holds no text of its own.
+                    x += text_width(sym).max(1) as u16;
+                }
+                line.trim_end().to_string()
+            })
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -2011,7 +2034,7 @@ mod tests {
             let mem = render(&mut app, w, h);
             save(&format!("pane.memory.{w}x{h}"), &mem);
             for line in pipe.lines().chain(regs.lines()) {
-                assert!(line.chars().count() <= w as usize);
+                assert!(text_width(&line) <= w as usize);
             }
         }
     }
@@ -2175,7 +2198,7 @@ mod tests {
                 assert!(dec.contains("1099511627781") && dec.contains("-1"), "{dec}");
                 crate::snapshots::check(&format!("tui.rv64.registers-dec.{tag}.{w}x{h}"), &dec);
                 for line in pipe.lines().chain(regs.lines()).chain(dec.lines()) {
-                    assert!(line.chars().count() <= w as usize, "{line}");
+                    assert!(text_width(&line) <= w as usize, "{line}");
                 }
             }
         }
@@ -2238,7 +2261,7 @@ mod tests {
                 let mut app = app_at(sample, caps, want);
                 let text = render(&mut app, w, h);
                 for line in text.lines() {
-                    assert!(line.chars().count() <= w as usize, "{name} {w}: {line}");
+                    assert!(text_width(&line) <= w as usize, "{name} {w}: {line}");
                 }
                 assert!(!text.contains("needs a bigger window"), "{name} {w}x{h}:\n{text}");
                 if !caps.unicode {
@@ -2253,6 +2276,29 @@ mod tests {
                 crate::snapshots::check(&format!("tui.layout.{name}.{w}x{h}"), &text);
             }
         }
+    }
+
+    /// The forwarding chip slides with time, so a frame drawn from the
+    /// real clock depends on how fast the machine is: a busy CI runner drew
+    /// the chip further along than the committed snapshot. Frames read the
+    /// time only from `app.clock`, which unit tests freeze.
+    #[test]
+    fn frames_read_time_only_from_the_app_clock() {
+        use crate::tui::app::Clock;
+        let stall = |s: &crate::machine::Snap| s.view.stall.is_some();
+        let mut app = app_at(&SAMPLES[1], Caps { color: true, unicode: true }, stall);
+        let Clock::Frozen(start) = app.clock else { panic!("unit tests run on a frozen clock") };
+        let first = render(&mut app, 120, 40);
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        assert_eq!(render(&mut app, 120, 40), first, "real time passing changes nothing");
+        assert!(first.contains("[x2=268435456]"), "{first}");
+        // What a slower runner used to draw: the chip has moved on...
+        app.clock = Clock::Frozen(start + std::time::Duration::from_millis(100));
+        assert_ne!(render(&mut app, 120, 40), first);
+        // ...or already settled into its label.
+        app.clock = Clock::Frozen(start + std::time::Duration::from_secs(1));
+        let settled = render(&mut app, 120, 40);
+        assert!(settled.contains("x2 (EX/MEM)") && !settled.contains("[x2="), "{settled}");
     }
 
     #[test]
@@ -2287,7 +2333,7 @@ mod tests {
         shots.push(("registers.rv64".into(), render(&mut wide, w, h)));
         for (name, text) in shots {
             for line in text.lines() {
-                assert!(line.chars().count() <= w as usize, "{name}: {line}");
+                assert!(text_width(&line) <= w as usize, "{name}: {line}");
             }
             crate::snapshots::check(&format!("tui.narrow.{name}.{w}x{h}"), &text);
         }

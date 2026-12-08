@@ -3,13 +3,15 @@
 #   preflight  read-only: the tag matches the CLI version and no release
 #              exists for it yet
 #   create     a draft release (gh release create fails if one exists)
-#   build      macOS arm64, macOS x86_64 and Linux x86_64 archives,
-#              uploaded to the draft (never --clobber: an existing asset is
-#              an error, not something to replace)
+#   build      macOS arm64 and macOS x86_64 (both on macos-15; x86_64 is
+#              cross-compiled), Linux x86_64 and Linux arm64 (native on
+#              ubuntu-24.04-arm) archives, uploaded to the draft (never
+#              --clobber: an existing asset is an error, not something to
+#              replace)
 #   publish    SHA256SUMS and install.sh, then the draft becomes public
 #
-# Uses only actions/checkout, the preinstalled Rust toolchain and the
-# preinstalled gh CLI. The repository name comes from github.repository at
+# Uses only actions/checkout, the preinstalled Rust toolchain (rustup
+# installs one if a runner image lacks it) and the preinstalled gh CLI. The repository name comes from github.repository at
 # release time, so no owner name is written in this repo. Write access is
 # granted only to the jobs that write to the release.
 
@@ -34,7 +36,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Tag matches the CLI version
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' cli/Cargo.toml | head -n 1)
@@ -83,18 +85,29 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - runner: macos-14
+          # macos-15 is Apple silicon: arm64 builds natively, x86_64 is a
+          # cross-compile on the same runner (no Intel runner needed).
+          - runner: macos-15
             target: aarch64-apple-darwin
             asset: riscvsim-macos-arm64
-          - runner: macos-14
+          - runner: macos-15
             target: x86_64-apple-darwin
             asset: riscvsim-macos-x86_64
           - runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             asset: riscvsim-linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset: riscvsim-linux-arm64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      - name: Rust toolchain (installed only if the runner lacks one)
+        run: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
       - name: Build
         env:
           # Lets the binary check this repository's releases for updates.
@@ -117,14 +130,20 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Write SHA256SUMS and install.sh
         run: |
           mkdir -p out && cd out
           gh release download "$TAG" --pattern '*.tar.gz'
+          for asset in riscvsim-macos-arm64 riscvsim-macos-x86_64 riscvsim-linux-x86_64 riscvsim-linux-arm64; do
+            if [ ! -f "$asset.tar.gz" ]; then
+              echo "::error::$asset.tar.gz is missing from the draft release"
+              exit 1
+            fi
+          done
           count=$(ls ./*.tar.gz | wc -l)
-          if [ "$count" -ne 3 ]; then
-            echo "::error::expected 3 archives on the draft release, found $count"
+          if [ "$count" -ne 4 ]; then
+            echo "::error::expected 4 archives on the draft release, found $count"
             exit 1
           fi
           sha256sum ./*.tar.gz | sed 's| \./| |' > SHA256SUMS

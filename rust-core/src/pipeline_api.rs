@@ -532,8 +532,10 @@ mod tests {
             .join("../sim-engine/tests/pipeline_corpus");
         let mut programs = 0;
         let mut saw_latch = false;
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
+        // Sorted: read_dir order differs between file systems.
+        let mut paths: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        paths.sort();
+        for path in paths {
             if !path.to_string_lossy().ends_with(".rv64.s") {
                 continue;
             }

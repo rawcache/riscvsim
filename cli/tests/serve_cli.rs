@@ -4,99 +4,196 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-fn spawn(args: &[&str]) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_riscvsim"))
-        .args(args)
+// Each server listens on a port the system picks (`--port 0`) and the test
+// reads it from the panel. The tests never probe for a free port
+// themselves: on macOS a probe socket could leak into a child another test
+// was spawning at that moment (socket creation and close-on-exec are two
+// steps there), and the leaked copy then held the port: the server could
+// not bind it, or requests queued on a socket nobody accepted and were
+// reset.
+
+/// `riscvsim` in a fixed environment, whatever the shell running the tests
+/// has set: no color, a UTF-8 locale (LC_ALL and LC_CTYPE override LANG, so
+/// all three are set), an ordinary terminal type, no update check and no
+/// browser.
+fn command(args: &[&str]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_riscvsim"));
+    cmd.args(args)
         .env_remove("CLICOLOR_FORCE")
         .env("RISCVSIM_NO_UPDATE_CHECK", "1")
         .env("RISCVSIM_NO_OPEN", "1")
         .env("NO_COLOR", "1")
         .env("LANG", "en_US.UTF-8")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn riscvsim")
+        .env("LC_ALL", "en_US.UTF-8")
+        .env("LC_CTYPE", "en_US.UTF-8")
+        .env("TERM", "xterm-256color")
+        .stdin(Stdio::null());
+    cmd
 }
 
-/// A free port no other test in this run will get. (Asking the system for
-/// port 0 and releasing it let two parallel tests receive the same port.)
-fn free_port() -> u16 {
-    use std::sync::atomic::{AtomicU16, Ordering};
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    // Stay below 49152, where the system picks ports for outgoing
-    // connections (the tests' own requests among them).
-    let base = 20_000 + (std::process::id() % 1000) * 20;
-    loop {
-        let port = (base + u32::from(NEXT.fetch_add(1, Ordering::Relaxed)) % 2_000) as u16;
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
-        }
-    }
+/// A running `riscvsim serve`. Dropping it (for example when an assertion
+/// fails) kills the process, so a failed test never leaves a server behind.
+struct Server {
+    child: Child,
+    port: u16,
+    /// The panel, up to and including the "Press Ctrl-C" line.
+    panel: Vec<String>,
+    /// Everything printed after the panel, line by line.
+    rest: mpsc::Receiver<String>,
 }
 
-/// Read stdout lines until the address line shows up; return all lines read.
-fn read_until_address(child: &mut Child) -> Vec<String> {
-    let out = child.stdout.take().unwrap();
-    let mut reader = BufReader::new(out);
-    let mut lines = Vec::new();
+/// Start `riscvsim serve ARGS --port 0 --no-open` and wait until it accepts
+/// connections on the port its panel shows.
+fn start(args: &[&str]) -> Server {
+    let mut full = vec!["serve"];
+    full.extend_from_slice(args);
+    full.extend_from_slice(&["--port", "0", "--no-open"]);
+    let mut child = command(&full).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spawn riscvsim");
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut panel = Vec::new();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
             break;
         }
         let done = line.contains("Ctrl-C");
-        lines.push(line.trim_end().to_string());
+        panel.push(line.trim_end().to_string());
         if done {
             break;
         }
     }
-    child.stdout = None;
-    // Keep draining so the server never blocks on a full pipe.
+    // Keep reading, so the server never blocks on a full pipe and tests can
+    // see what it logs.
+    let (send, rest) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut sink = String::new();
-        let _ = reader.read_to_string(&mut sink);
-    });
-    lines
-}
-
-fn get(port: u16, path: &str) -> String {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    write!(s, "GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
-    let mut body = String::new();
-    s.read_to_string(&mut body).unwrap();
-    body
-}
-
-fn stop(child: &mut Child) -> (i32, String) {
-    let _ = Command::new("kill").args(["-INT", &child.id().to_string()]).status();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            let mut err = String::new();
-            if let Some(mut e) = child.stderr.take() {
-                let _ = e.read_to_string(&mut err);
+        for line in reader.lines().map_while(Result::ok) {
+            if send.send(line).is_err() {
+                break;
             }
-            return (status.code().unwrap_or(-1), err);
         }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            panic!("serve did not stop on Ctrl-C");
-        }
+    });
+    let port = panel.iter().find_map(|l| address_port(l));
+    let mut server = Server { child, port: port.unwrap_or(0), panel, rest };
+    if port.is_none() {
+        let (code, err) = server.stop();
+        panic!("serve printed no address (exit {code}):\n{}\n{err}", server.panel.join("\n"));
+    }
+    wait_ready(server.port);
+    server
+}
+
+/// The port in a panel line `› http://127.0.0.1:PORT/`.
+fn address_port(line: &str) -> Option<u16> {
+    let rest = line.split("http://127.0.0.1:").nth(1)?;
+    rest.split('/').next()?.parse().ok().filter(|p| *p != 0)
+}
+
+/// Readiness probe: connect (and hang up) until the server accepts, or fail
+/// after 5 seconds.
+fn wait_ready(port: u16) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    while TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_err() {
+        assert!(Instant::now() < deadline, "server on port {port} never accepted a connection");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
+impl Server {
+    fn get(&self, path: &str) -> String {
+        request(self.port, &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+    }
+
+    fn post(&self, path: &str, body: &str) -> String {
+        request(
+            self.port,
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+    }
+
+    /// The next line the server prints after its panel (5-second limit).
+    fn next_line(&self) -> String {
+        self.rest.recv_timeout(Duration::from_secs(5)).expect("the server printed nothing")
+    }
+
+    /// Ctrl-C, then the exit code and stderr. Called only after every
+    /// request has its whole response.
+    fn stop(&mut self) -> (i32, String) {
+        let _ = Command::new("kill").args(["-INT", &self.child.id().to_string()]).status();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                let mut err = String::new();
+                if let Some(mut e) = self.child.stderr.take() {
+                    let _ = e.read_to_string(&mut err);
+                }
+                return (status.code().unwrap_or(-1), err);
+            }
+            assert!(Instant::now() < deadline, "serve did not stop on Ctrl-C");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// Send one whole request and read the whole response: the headers, then
+/// exactly Content-Length bytes of body (or up to EOF without one).
+fn request(port: u16, raw: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    stream.write_all(raw.as_bytes()).expect("send the request");
+    let mut reader = BufReader::new(stream);
+    let mut response = String::new();
+    let mut length = None;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).expect("read the response headers") == 0 {
+            break;
+        }
+        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = v.trim().parse::<usize>().ok();
+        }
+        let end = line == "\r\n";
+        response.push_str(&line);
+        if end {
+            break;
+        }
+    }
+    let mut body = Vec::new();
+    match length {
+        Some(n) => {
+            body.resize(n, 0);
+            reader.read_exact(&mut body).expect("read the response body");
+        }
+        None => {
+            reader.read_to_end(&mut body).expect("read the response body");
+        }
+    }
+    response.push_str(&String::from_utf8(body).expect("UTF-8 response"));
+    response
+}
+
 #[test]
 fn serves_a_sample_with_a_friendly_panel_and_stops_on_ctrl_c() {
-    let port = free_port();
     let started = Instant::now();
-    let mut child = spawn(&["serve", "--port", &port.to_string(), "--no-open"]);
-    let lines = read_until_address(&mut child);
+    let mut server = start(&[]);
     let ready = started.elapsed();
-    let text = lines.join("\n");
+    let port = server.port;
+    let text = server.panel.join("\n");
     assert!(text.contains("  riscvsim › serve"), "{text}");
     assert!(text.contains(&format!("› http://127.0.0.1:{port}/")), "{text}");
     assert!(!text.contains("opening your browser"), "{text}");
@@ -106,10 +203,10 @@ fn serves_a_sample_with_a_friendly_panel_and_stops_on_ctrl_c() {
     assert!(ready < Duration::from_millis(1500), "took {ready:?}");
 
     // Requests are quiet by default.
-    let session = get(port, "/api/session");
+    let session = server.get("/api/session");
     assert!(session.starts_with("HTTP/1.1 200"), "{session}");
 
-    let (code, _) = stop(&mut child);
+    let (code, _) = server.stop();
     #[cfg(unix)]
     assert_eq!(code, 0);
     let _ = code;
@@ -119,12 +216,7 @@ fn serves_a_sample_with_a_friendly_panel_and_stops_on_ctrl_c() {
 fn busy_requested_port_is_explained() {
     let hold = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = hold.local_addr().unwrap().port();
-    let out = Command::new(env!("CARGO_BIN_EXE_riscvsim"))
-        .args(["serve", "--port", &port.to_string(), "--no-open"])
-        .env("NO_COLOR", "1")
-        .env("RISCVSIM_NO_UPDATE_CHECK", "1")
-        .output()
-        .unwrap();
+    let out = command(&["serve", "--port", &port.to_string(), "--no-open"]).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains(&format!("error: port {port} is already in use by another program")), "{err}");
@@ -141,41 +233,21 @@ fn embedded_page_is_served_when_present() {
     };
     assert!(expected.len() > 1000, "the embedded page looks empty");
     assert!(expected.contains("<html"), "not an HTML page");
-    let port = free_port();
-    let mut child = spawn(&["serve", "--port", &port.to_string(), "--no-open"]);
-    let _ = read_until_address(&mut child);
-    let response = get(port, "/");
-    let _ = stop(&mut child);
+    let mut server = start(&[]);
+    let response = server.get("/");
+    let _ = server.stop();
     assert!(response.starts_with("HTTP/1.1 200"), "{}", &response[..80.min(response.len())]);
     assert!(response.ends_with(&expected), "served page differs from cli/web/index.html");
 }
 
 #[test]
 fn verbose_logs_requests() {
-    let port = free_port();
-    let mut child = spawn(&["serve", "--port", &port.to_string(), "--no-open", "-v"]);
-    let out = child.stdout.take().unwrap();
-    let mut reader = BufReader::new(out);
-    let mut line = String::new();
-    while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.contains("Ctrl-C") {}
-    let _ = get(port, "/api/snapshot");
-    let mut logged = String::new();
-    let _ = reader.read_line(&mut logged);
-    let _ = stop(&mut child);
+    let mut server = start(&["-v"]);
+    let _ = server.get("/api/snapshot");
+    // The readiness probe sent no request, so it is not logged.
+    let logged = server.next_line();
+    let _ = server.stop();
     assert_eq!(logged.trim(), "GET /api/snapshot 200");
-}
-
-fn post(port: u16, path: &str, body: &str) -> String {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    write!(
-        s,
-        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
-    .unwrap();
-    let mut text = String::new();
-    s.read_to_string(&mut text).unwrap();
-    text
 }
 
 fn json_body(response: &str) -> serde_json::Value {
@@ -190,15 +262,13 @@ fn serve_session(name: &str, source: &str, extra: &[&str]) -> (serde_json::Value
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(format!("{name}.s"));
     std::fs::write(&file, source).unwrap();
-    let port = free_port();
-    let port_s = port.to_string();
-    let mut args = vec!["serve", file.to_str().unwrap(), "--port", &port_s, "--no-open"];
+    let mut args = vec![file.to_str().unwrap()];
     args.extend_from_slice(extra);
-    let mut child = spawn(&args);
-    let panel = read_until_address(&mut child).join("\n");
-    let session = json_body(&get(port, "/api/session"));
-    let snap = json_body(&post(port, "/api/step", r#"{"cycles":6}"#));
-    let (code, _) = stop(&mut child);
+    let mut server = start(&args);
+    let panel = server.panel.join("\n");
+    let session = json_body(&server.get("/api/session"));
+    let snap = json_body(&server.post("/api/step", r#"{"cycles":6}"#));
+    let (code, _) = server.stop();
     assert_eq!(code, 0);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), source, "the user's file is never changed");
     let _ = std::fs::remove_dir_all(&dir);
@@ -247,13 +317,9 @@ fn rv64_program_without_the_flag_explains_what_to_do() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("wide.s");
     std::fs::write(&file, "ld x5, 0(x6)\n").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_riscvsim"))
-        .args(["serve", file.to_str().unwrap(), "--no-open"])
-        .env("RISCVSIM_NO_UPDATE_CHECK", "1")
-        .env("NO_COLOR", "1")
-        .env("LANG", "en_US.UTF-8")
-        .output()
-        .unwrap();
+    // --port 0 keeps it off the shared default ports even if it got as far
+    // as listening.
+    let out = command(&["serve", file.to_str().unwrap(), "--port", "0", "--no-open"]).output().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
@@ -262,19 +328,17 @@ fn rv64_program_without_the_flag_explains_what_to_do() {
 
 #[test]
 fn assemble_follows_the_page_width_or_the_marker() {
-    let port = free_port();
-    let mut child = spawn(&["serve", "--port", &port.to_string(), "--no-open"]);
-    let _ = read_until_address(&mut child);
+    let mut server = start(&[]);
     let wide = r#"{"source":"addi x5, x0, 1\naddw x6, x5, x5\n","xlen":64}"#;
-    let ok = json_body(&post(port, "/api/assemble", wide));
+    let ok = json_body(&server.post("/api/assemble", wide));
     assert_eq!(ok["ok"], true, "{ok}");
     assert!(ok["listing"][0]["addr"].is_string(), "RV64 listing: {ok}");
     let marked = r##"{"source":"# xlen=64\naddw x6, x5, x5\n"}"##;
-    assert_eq!(json_body(&post(port, "/api/assemble", marked))["ok"], true);
+    assert_eq!(json_body(&server.post("/api/assemble", marked))["ok"], true);
     let narrow = r#"{"source":"addw x6, x5, x5\n","xlen":32}"#;
-    let err = json_body(&post(port, "/api/assemble", narrow));
+    let err = json_body(&server.post("/api/assemble", narrow));
     assert_eq!(err["ok"], false, "addw is not RV32: {err}");
-    let plain = json_body(&post(port, "/api/assemble", r#"{"source":"addi x5, x0, 1\n"}"#));
+    let plain = json_body(&server.post("/api/assemble", r#"{"source":"addi x5, x0, 1\n"}"#));
     assert!(plain["listing"][0]["addr"].is_u64(), "{plain}");
-    let _ = stop(&mut child);
+    let _ = server.stop();
 }

@@ -6,11 +6,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 On a tag `vX.Y.Z`, `.github/workflows/release.yml` checks that no release
 exists for the tag and that the tag matches the CLI version, creates a
 draft release, builds `riscvsim` for macOS (arm64, x86_64) and Linux
-(x86_64), uploads the archives, a `SHA256SUMS` file and a checksum-verifying
-`install.sh`, then publishes the release. It fails instead of replacing an
-existing release or asset.
-
-## [Unreleased]
+(x86_64, arm64), uploads the archives, a `SHA256SUMS` file and a
+checksum-verifying `install.sh`, then publishes the release. It fails
+instead of replacing an existing release or asset.
 
 ## [0.3.0] - 2026-12-07
 
@@ -29,7 +27,8 @@ existing release or asset.
 - `tui --xlen=64` and `run -i --xlen=64` step through RV64 programs; RV64
   samples in the sample menu.
 - `riscvsim serve` works without a file or an account, binds to 127.0.0.1
-  only and picks a free port when the default is busy.
+  only and picks a free port when the default is busy; `--port 0` asks the
+  system for any free port and the panel shows which.
 - `riscvsim completions bash|zsh|fish`; `run --watch REG`; `run --json`;
   `run --limit N`.
 - The browser simulator runs RV64IM programs (an RV32 / RV64 switch; a
@@ -78,7 +77,10 @@ existing release or asset.
 - An RV64-only instruction in an RV32 run says to add `--xlen=64`.
 - The release workflow checks that no release exists for the tag before it
   builds, never replaces a release or an asset, and grants write access only
-  to the jobs that write to the release.
+  to the jobs that write to the release. It builds four archives: macOS
+  arm64 and x86_64 on `macos-15` (x86_64 cross-compiled there), Linux
+  x86_64, and Linux arm64 (`riscvsim-linux-arm64.tar.gz`, built natively on
+  `ubuntu-24.04-arm`), which the release `install.sh` installs.
 
 ### Removed
 - The "do you trust this folder" prompt before `tui` opened a file, and the
@@ -98,6 +100,19 @@ existing release or asset.
 - No input makes the assemblers, pipelines or translators panic or hang;
   each documented limit (source size, nesting, labels, instructions, data,
   cycles) ends with an error that names it.
+- The terminal UI's snapshot tests render the same frames on every OS:
+  animations are drawn from a clock the tests freeze, the tests no longer
+  read the terminal's environment or the working directory, and every
+  width calculation uses the same Unicode width function ratatui draws
+  with. A failing snapshot writes the actual and expected frames to
+  `target/snapshot-failures/`, which CI uploads.
+- "Did you mean" file suggestions no longer depend on the order the file
+  system lists a directory in.
+- `riscvsim serve` no longer answers or logs a connection that closes
+  without sending a request (a readiness probe or a browser preconnect).
+  The serve tests start servers on `--port 0` instead of probing for a free
+  port, which on macOS could leak the probe socket into another test's
+  server and fail intermittently.
 
 ## [0.2.0] - 2026-11-14
 

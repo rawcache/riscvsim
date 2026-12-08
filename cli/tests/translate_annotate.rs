@@ -10,6 +10,14 @@ fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/annotate")
 }
 
+/// `target/snapshot-failures/`, where a mismatching snapshot is written.
+fn failures_dir() -> PathBuf {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| manifest.join("target"), |t| manifest.join(t))
+        .join("snapshot-failures")
+}
+
 fn translate(from: &str, to: &str, file: &Path, annotate: bool) -> String {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_riscvsim"));
     cmd.args(["translate", "--from", from, "--to", to]).arg(file);
@@ -54,7 +62,19 @@ fn annotated_snapshots() {
                 std::fs::write(&snap, &annotated).unwrap();
             } else {
                 let expected = std::fs::read_to_string(&snap).unwrap();
-                assert_eq!(annotated, expected, "{file} {to} changed; rerun with UPDATE_SNAPSHOTS=1 if intended");
+                if annotated != expected {
+                    // Leave both outputs where CI uploads them from.
+                    let failures = failures_dir();
+                    let _ = std::fs::create_dir_all(&failures);
+                    let _ = std::fs::write(failures.join(format!("annotate.{file}.{to}.actual.snap")), &annotated);
+                    let _ = std::fs::write(failures.join(format!("annotate.{file}.{to}.expected.snap")), &expected);
+                }
+                assert_eq!(
+                    annotated,
+                    expected,
+                    "{file} {to} changed; rerun with UPDATE_SNAPSHOTS=1 if intended (both outputs are in {})",
+                    failures_dir().display()
+                );
             }
 
             // Only comments and blank lines were added.

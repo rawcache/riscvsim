@@ -266,7 +266,11 @@ fn listen(port: u16) -> std::io::Result<TcpListener> {
 pub fn bind(requested: Option<u16>, defaults: std::ops::Range<u16>) -> Result<Bound, BindError> {
     if let Some(port) = requested {
         return match listen(port) {
-            Ok(listener) => Ok(Bound { listener, port, moved_from: None }),
+            // Port 0 means "any free port": report the one the system chose.
+            Ok(listener) => {
+                let port = listener.local_addr().map_or(port, |a| a.port());
+                Ok(Bound { listener, port, moved_from: None })
+            }
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(BindError::Denied { port }),
             Err(_) => Err(BindError::Busy { port, suggest: free_port_near(port) }),
         };
@@ -392,7 +396,11 @@ fn handle_connection(
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
+    // A connection that closes without a request (a readiness probe or a
+    // browser's speculative preconnect) gets no response and no log line.
+    if reader.read_line(&mut request_line)? == 0 {
+        return Ok(());
+    }
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("/").to_string();
@@ -607,6 +615,14 @@ mod tests {
     }
 
     #[test]
+    fn port_zero_binds_a_free_port_and_reports_it() {
+        let bound = bind(Some(0), DEFAULT_PORTS).expect("bind");
+        assert_ne!(bound.port, 0);
+        assert_eq!(bound.listener.local_addr().unwrap().port(), bound.port);
+        assert_eq!(bound.moved_from, None);
+    }
+
+    #[test]
     fn all_default_ports_busy() {
         let _guard = PORTS.lock().unwrap_or_else(|e| e.into_inner());
         let range = free_range(2);
@@ -808,8 +824,10 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-engine/tests/pipeline_corpus");
         let mut programs = 0;
         let mut cycles = 0;
-        for entry in std::fs::read_dir(&dir).expect("corpus") {
-            let path = entry.unwrap().path();
+        // Sorted: read_dir order differs between file systems.
+        let mut paths: Vec<_> = std::fs::read_dir(&dir).expect("corpus").map(|e| e.unwrap().path()).collect();
+        paths.sort();
+        for path in paths {
             if !path.to_string_lossy().ends_with(".rv64.s") {
                 continue;
             }
