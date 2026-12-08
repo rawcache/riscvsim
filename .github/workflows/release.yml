@@ -10,8 +10,9 @@
 #              replace)
 #   publish    SHA256SUMS and install.sh, then the draft becomes public
 #
-# Uses only actions/checkout, the preinstalled Rust toolchain (rustup
-# installs one if a runner image lacks it) and the preinstalled gh CLI. The repository name comes from github.repository at
+# Uses only actions/checkout, dtolnay/rust-toolchain (Rust pinned to the exact
+# version in RUST_TOOLCHAIN below; rustup is installed first if a runner image
+# lacks it) and the preinstalled gh CLI. The repository name comes from github.repository at
 # release time, so no owner name is written in this repo. Write access is
 # granted only to the jobs that write to the release.
 
@@ -28,6 +29,8 @@ env:
   TAG: ${{ github.ref_name }}
   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   GH_REPO: ${{ github.repository }}
+  # Exact Rust version for every build; the same in every workflow.
+  RUST_TOOLCHAIN: "1.100.0"
 
 jobs:
   preflight:
@@ -102,18 +105,22 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
-      - name: Rust toolchain (installed only if the runner lacks one)
+      - name: rustup (installed only if the runner lacks one)
         run: |
           if ! command -v cargo >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST_TOOLCHAIN"
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           fi
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.target }}
       - name: Build
         env:
           # Lets the binary check this repository's releases for updates.
           RISCVSIM_RELEASE_REPO: ${{ github.repository }}
         run: |
-          rustup target add "${{ matrix.target }}"
+          rustc --version
           cargo build --release --locked --manifest-path cli/Cargo.toml --target "${{ matrix.target }}"
       - name: Package and upload
         run: |

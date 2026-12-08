@@ -4,7 +4,10 @@
 # own Cargo.lock (there is deliberately no root workspace: the website's
 # WebAssembly build depends on this layout). Each one is tested on its own.
 #
-# Uses actions/checkout, the preinstalled Rust toolchain, and
+# Rust is pinned to the exact version in RUST_TOOLCHAIN below (installed by
+# dtolnay/rust-toolchain), so a new stable release cannot break the build;
+# raise it on purpose, in every workflow at once (cli/tests/release_workflow.rs
+# checks they agree). Also uses actions/checkout, and
 # actions/upload-artifact only when a test fails: every snapshot that did not
 # match is written (actual and expected frame) to cli/target/snapshot-failures/
 # and uploaded, so a failure on a runner can be read without reproducing it.
@@ -17,6 +20,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.100.0"
 
 jobs:
   test:
@@ -31,6 +37,9 @@ jobs:
       RISCVSIM_NO_UPDATE_CHECK: "1"
     steps:
       - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Toolchain
         run: |
           rustc --version
@@ -58,8 +67,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Install clippy if the runner lacks it
-        run: cargo clippy --version || rustup component add clippy
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - name: Toolchain
+        run: cargo clippy --version
       # rust-core is clean, so any new warning fails the build.
       - name: rust-core (warnings are errors)
         working-directory: rust-core
