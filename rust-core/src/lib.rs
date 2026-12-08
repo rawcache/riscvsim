@@ -318,42 +318,20 @@ impl Simulator {
                     (0x01, 0x1) => (((as_i32(a) as i64) * (as_i32(b) as i64)) >> 32) as i32 as u32,
                     (0x01, 0x2) => (((as_i32(a) as i128) * (b as i128)) >> 32) as i32 as u32,
                     (0x01, 0x3) => (((a as u64) * (b as u64)) >> 32) as u32,
-                    (0x01, 0x4) => {
-                        let lhs = as_i32(a);
-                        let rhs = as_i32(b);
-                        if rhs == 0 {
-                            u32::MAX
-                        } else if lhs == i32::MIN && rhs == -1 {
-                            i32::MIN as u32
-                        } else {
-                            (lhs / rhs) as u32
-                        }
-                    }
-                    (0x01, 0x5) => {
-                        if b == 0 {
-                            u32::MAX
-                        } else {
-                            a / b
-                        }
-                    }
-                    (0x01, 0x6) => {
-                        let lhs = as_i32(a);
-                        let rhs = as_i32(b);
-                        if rhs == 0 {
-                            lhs as u32
-                        } else if lhs == i32::MIN && rhs == -1 {
-                            0
-                        } else {
-                            (lhs % rhs) as u32
-                        }
-                    }
-                    (0x01, 0x7) => {
-                        if b == 0 {
-                            a
-                        } else {
-                            a % b
-                        }
-                    }
+                    // RV32M: x / 0 = all ones, x % 0 = x; MIN / -1 = MIN, MIN % -1 = 0.
+                    // Signed checked ops return None for both zero and overflow.
+                    (0x01, 0x4) => match as_i32(a).checked_div(as_i32(b)) {
+                        Some(q) => q as u32,
+                        None if b == 0 => u32::MAX,
+                        None => i32::MIN as u32,
+                    },
+                    (0x01, 0x5) => a.checked_div(b).unwrap_or(u32::MAX),
+                    (0x01, 0x6) => match as_i32(a).checked_rem(as_i32(b)) {
+                        Some(r) => r as u32,
+                        None if b == 0 => a,
+                        None => 0,
+                    },
+                    (0x01, 0x7) => a.checked_rem(b).unwrap_or(a),
                     _ => {
                         return Err(TrapInfo::illegal_instruction(
                             instruction,
@@ -909,5 +887,84 @@ mod tests {
         sim.registers[2] = 0;
         sim.reset();
         assert_eq!(sim.get_register(2), STACK_POINTER_INIT);
+    }
+
+    // RV32M R-type (funct7 = 0x01): div = 4, divu = 5, rem = 6, remu = 7.
+    fn encode_m(funct3: u32, rd: u32, rs1: u32, rs2: u32) -> u32 {
+        (0x01 << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | 0x33
+    }
+
+    fn run_words(words: &[u32]) -> Simulator {
+        let mut sim = Simulator::new(1024);
+        let mut program = vec![0u8; words.len() * 4];
+        for (i, word) in words.iter().enumerate() {
+            write_word(&mut program, i * 4, *word);
+        }
+        sim.load_program_internal(&program)
+            .expect("program load should work");
+        for _ in words {
+            let step = sim.step_internal();
+            assert!(step.trap.is_none(), "unexpected trap: {:?}", step.trap);
+        }
+        sim
+    }
+
+    #[test]
+    fn division_by_zero_follows_rv32m_spec() {
+        let sim = run_words(&[
+            encode_i(7, 0, 0x0, 1, 0x13),  // x1 = 7
+            encode_i(-7, 0, 0x0, 2, 0x13), // x2 = -7
+            encode_m(4, 10, 1, 0),         // div  x10, x1, x0
+            encode_m(5, 11, 1, 0),         // divu x11, x1, x0
+            encode_m(6, 12, 1, 0),         // rem  x12, x1, x0
+            encode_m(7, 13, 1, 0),         // remu x13, x1, x0
+            encode_m(4, 14, 2, 0),         // div  x14, x2, x0
+            encode_m(5, 15, 2, 0),         // divu x15, x2, x0
+            encode_m(6, 16, 2, 0),         // rem  x16, x2, x0
+            encode_m(7, 17, 2, 0),         // remu x17, x2, x0
+        ]);
+        // Quotient is all ones; remainder is the dividend.
+        assert_eq!(sim.get_register(10), u32::MAX);
+        assert_eq!(sim.get_register(11), u32::MAX);
+        assert_eq!(sim.get_register(12), 7);
+        assert_eq!(sim.get_register(13), 7);
+        assert_eq!(sim.get_register(14), u32::MAX);
+        assert_eq!(sim.get_register(15), u32::MAX);
+        assert_eq!(sim.get_register(16), -7i32 as u32);
+        assert_eq!(sim.get_register(17), -7i32 as u32);
+    }
+
+    #[test]
+    fn signed_division_overflow_follows_rv32m_spec() {
+        let sim = run_words(&[
+            (0x80000 << 12) | (1 << 7) | 0x37, // lui x1, 0x80000 (i32::MIN)
+            encode_i(-1, 0, 0x0, 2, 0x13),     // x2 = -1
+            encode_m(4, 10, 1, 2),             // div  x10, x1, x2
+            encode_m(6, 11, 1, 2),             // rem  x11, x1, x2
+            encode_m(5, 12, 1, 2),             // divu x12, x1, x2
+            encode_m(7, 13, 1, 2),             // remu x13, x1, x2
+        ]);
+        // MIN / -1 overflows: quotient is MIN, remainder is 0.
+        assert_eq!(sim.get_register(10), i32::MIN as u32);
+        assert_eq!(sim.get_register(11), 0);
+        // Unsigned has no overflow case: 0x80000000 / 0xffffffff.
+        assert_eq!(sim.get_register(12), 0);
+        assert_eq!(sim.get_register(13), 0x8000_0000);
+    }
+
+    #[test]
+    fn ordinary_division_truncates_toward_zero() {
+        let sim = run_words(&[
+            encode_i(-7, 0, 0x0, 1, 0x13), // x1 = -7
+            encode_i(2, 0, 0x0, 2, 0x13),  // x2 = 2
+            encode_m(4, 10, 1, 2),         // div  x10, x1, x2
+            encode_m(6, 11, 1, 2),         // rem  x11, x1, x2
+            encode_m(5, 12, 1, 2),         // divu x12, x1, x2
+            encode_m(7, 13, 1, 2),         // remu x13, x1, x2
+        ]);
+        assert_eq!(sim.get_register(10), -3i32 as u32);
+        assert_eq!(sim.get_register(11), -1i32 as u32);
+        assert_eq!(sim.get_register(12), 0xffff_fff9 / 2);
+        assert_eq!(sim.get_register(13), 1);
     }
 }

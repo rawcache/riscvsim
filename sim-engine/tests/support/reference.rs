@@ -162,9 +162,9 @@ pub fn run32(program: &Program, max_steps: u64) -> State<u32> {
             Op::Mulhsu => rd = Some(((a as i32 as i64 * b as i64) >> 32) as u32),
             Op::Mulhu => rd = Some(((a as u64 * b as u64) >> 32) as u32),
             Op::Div => rd = Some(if b == 0 { u32::MAX } else { (a as i32).wrapping_div(b as i32) as u32 }),
-            Op::Divu => rd = Some(if b == 0 { u32::MAX } else { a / b }),
+            Op::Divu => rd = Some(a.checked_div(b).unwrap_or(u32::MAX)),
             Op::Rem => rd = Some(if b == 0 { a } else { (a as i32).wrapping_rem(b as i32) as u32 }),
-            Op::Remu => rd = Some(if b == 0 { a } else { a % b }),
+            Op::Remu => rd = Some(a.checked_rem(b).unwrap_or(a)),
             Op::Ecall | Op::Ebreak => {
                 retired += 1;
                 pc = next;
@@ -302,9 +302,9 @@ pub fn run64(program: &Program64, max_steps: u64) -> State<u64> {
             Op64::Mulhsu => rd = Some(((a as i64 as i128 * b as i128) >> 64) as u64),
             Op64::Mulhu => rd = Some(((a as u128 * b as u128) >> 64) as u64),
             Op64::Div => rd = Some(if b == 0 { u64::MAX } else { (a as i64).wrapping_div(b as i64) as u64 }),
-            Op64::Divu => rd = Some(if b == 0 { u64::MAX } else { a / b }),
+            Op64::Divu => rd = Some(a.checked_div(b).unwrap_or(u64::MAX)),
             Op64::Rem => rd = Some(if b == 0 { a } else { (a as i64).wrapping_rem(b as i64) as u64 }),
-            Op64::Remu => rd = Some(if b == 0 { a } else { a % b }),
+            Op64::Remu => rd = Some(a.checked_rem(b).unwrap_or(a)),
             Op64::Mulw => rd = Some(sext32((a as u32).wrapping_mul(b as u32) as u64)),
             Op64::Divw => {
                 let (x, y) = (a as i32, b as i32);
@@ -312,7 +312,7 @@ pub fn run64(program: &Program64, max_steps: u64) -> State<u64> {
             }
             Op64::Divuw => {
                 let (x, y) = (a as u32, b as u32);
-                rd = Some(if y == 0 { u64::MAX } else { sext32((x / y) as u64) })
+                rd = Some(x.checked_div(y).map_or(u64::MAX, |q| sext32(q as u64)))
             }
             Op64::Remw => {
                 let (x, y) = (a as i32, b as i32);
@@ -320,7 +320,7 @@ pub fn run64(program: &Program64, max_steps: u64) -> State<u64> {
             }
             Op64::Remuw => {
                 let (x, y) = (a as u32, b as u32);
-                rd = Some(sext32(if y == 0 { x } else { x % y } as u64))
+                rd = Some(sext32(x.checked_rem(y).unwrap_or(x) as u64))
             }
             Op64::Ecall | Op64::Ebreak => {
                 retired += 1;

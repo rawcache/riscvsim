@@ -578,40 +578,19 @@ impl Pipeline {
             Op::Mulhu => (((a as u64) * (b as u64)) >> 32) as u32,
             // RV32M division by zero does NOT trap: the spec defines the
             // results (div -> -1, rem -> dividend; overflow div -> MIN).
-            Op::Div => {
-                let ib = b as i32;
-                if ib == 0 {
-                    u32::MAX
-                } else if ia == i32::MIN && ib == -1 {
-                    i32::MIN as u32
-                } else {
-                    (ia / ib) as u32
-                }
-            }
-            Op::Divu => {
-                if b == 0 {
-                    u32::MAX
-                } else {
-                    a / b
-                }
-            }
-            Op::Rem => {
-                let ib = b as i32;
-                if ib == 0 {
-                    a
-                } else if ia == i32::MIN && ib == -1 {
-                    0
-                } else {
-                    (ia % ib) as u32
-                }
-            }
-            Op::Remu => {
-                if b == 0 {
-                    a
-                } else {
-                    a % b
-                }
-            }
+            // Signed checked ops return None for both zero and overflow.
+            Op::Div => match ia.checked_div(b as i32) {
+                Some(q) => q as u32,
+                None if b == 0 => u32::MAX,
+                None => i32::MIN as u32,
+            },
+            Op::Divu => a.checked_div(b).unwrap_or(u32::MAX),
+            Op::Rem => match ia.checked_rem(b as i32) {
+                Some(r) => r as u32,
+                None if b == 0 => a,
+                None => 0,
+            },
+            Op::Remu => a.checked_rem(b).unwrap_or(a),
             Op::Addi => a.wrapping_add(imm as u32),
             Op::Slti => ((ia) < imm) as u32,
             Op::Sltiu => (a < imm as u32) as u32,

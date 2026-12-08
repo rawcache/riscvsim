@@ -589,73 +589,45 @@ impl Pipeline64 {
             Op64::Mulw => sext32((a as u32).wrapping_mul(b as u32) as u64),
             // RV64M division by zero does NOT trap: the spec defines the
             // results (div -> -1, rem -> dividend; overflow div -> MIN).
-            Op64::Div => {
-                let ib = b as i64;
-                if ib == 0 {
-                    u64::MAX
-                } else if ia == i64::MIN && ib == -1 {
-                    i64::MIN as u64
-                } else {
-                    (ia / ib) as u64
-                }
-            }
-            Op64::Divu => {
-                if b == 0 {
-                    u64::MAX
-                } else {
-                    a / b
-                }
-            }
-            Op64::Rem => {
-                let ib = b as i64;
-                if ib == 0 {
-                    a
-                } else if ia == i64::MIN && ib == -1 {
-                    0
-                } else {
-                    (ia % ib) as u64
-                }
-            }
-            Op64::Remu => {
-                if b == 0 {
-                    a
-                } else {
-                    a % b
-                }
-            }
+            // Signed checked ops return None for both zero and overflow.
+            Op64::Div => match ia.checked_div(b as i64) {
+                Some(q) => q as u64,
+                None if b == 0 => u64::MAX,
+                None => i64::MIN as u64,
+            },
+            Op64::Divu => a.checked_div(b).unwrap_or(u64::MAX),
+            Op64::Rem => match ia.checked_rem(b as i64) {
+                Some(r) => r as u64,
+                None if b == 0 => a,
+                None => 0,
+            },
+            Op64::Remu => a.checked_rem(b).unwrap_or(a),
+            // W forms operate on the low 32 bits and sign-extend the result.
             Op64::Divw => {
-                let lhs = a as u32 as i32;
-                let rhs = b as u32 as i32;
-                let value = if rhs == 0 {
-                    -1
-                } else if lhs == i32::MIN && rhs == -1 {
-                    i32::MIN
-                } else {
-                    lhs / rhs
+                let (lhs, rhs) = (a as u32 as i32, b as u32 as i32);
+                let value = match lhs.checked_div(rhs) {
+                    Some(q) => q,
+                    None if rhs == 0 => -1,
+                    None => i32::MIN,
                 };
                 value as i64 as u64
             }
             Op64::Divuw => {
-                let lhs = a as u32;
-                let rhs = b as u32;
-                sext32(if rhs == 0 { u32::MAX } else { lhs / rhs } as u64)
+                let (lhs, rhs) = (a as u32, b as u32);
+                sext32(lhs.checked_div(rhs).unwrap_or(u32::MAX) as u64)
             }
             Op64::Remw => {
-                let lhs = a as u32 as i32;
-                let rhs = b as u32 as i32;
-                let value = if rhs == 0 {
-                    lhs
-                } else if lhs == i32::MIN && rhs == -1 {
-                    0
-                } else {
-                    lhs % rhs
+                let (lhs, rhs) = (a as u32 as i32, b as u32 as i32);
+                let value = match lhs.checked_rem(rhs) {
+                    Some(r) => r,
+                    None if rhs == 0 => lhs,
+                    None => 0,
                 };
                 value as i64 as u64
             }
             Op64::Remuw => {
-                let lhs = a as u32;
-                let rhs = b as u32;
-                sext32(if rhs == 0 { lhs } else { lhs % rhs } as u64)
+                let (lhs, rhs) = (a as u32, b as u32);
+                sext32(lhs.checked_rem(rhs).unwrap_or(lhs) as u64)
             }
             Op64::Addi => a.wrapping_add(imm as u64),
             Op64::Addiw => sext32(a.wrapping_add(imm as u64)),
