@@ -17,15 +17,6 @@ fn readme() -> Option<String> {
     }
 }
 
-/// The fenced ```text block that follows `heading`.
-fn block_after(text: &str, heading: &str) -> String {
-    let at = text.find(heading).unwrap_or_else(|| panic!("README has no '{heading}'"));
-    let open = "```text\n";
-    let start = text[at..].find(open).expect("a text block") + at + open.len();
-    let end = text[start..].find("```").expect("the block ends") + start;
-    text[start..end].to_string()
-}
-
 fn demo_piped() -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_riscvsim"))
         .arg("demo")
