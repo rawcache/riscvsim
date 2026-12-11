@@ -58,9 +58,9 @@ Six short lessons that move real instructions through the pipeline one cycle at 
 Save three instructions as `sum.s`:
 
 ```asm
-addi x1, x0, 10
-addi x2, x0, 20
-add x3, x1, x2
+addi t0, zero, 10
+addi t1, zero, 20
+add t2, t0, t1
 ```
 
 ```sh
@@ -70,10 +70,12 @@ riscvsim run sum.s
 ```text
 ✓ sum.s · 3 instructions · RV32IM 5-stage pipeline
 
-  reg  abi   hex         decimal
-● x1   ra    0x0000000a       10
-● x2   sp    0x00000014       20
-● x3   gp    0x0000001e       30
+  reg  abi   hex            decimal
+  x2   sp    0x7ffffffc  2147483644
+● x5   t0    0x0000000a          10
+● x6   t1    0x00000014          20
+● x7   t2    0x0000001e          30
+  ● changed by the program; other rows kept their starting value
 
 ✓ program complete
   7 cycles · 3 instructions · CPI 2.33 · 0 stalls · 0 mispredictions
@@ -82,21 +84,23 @@ riscvsim run sum.s
 Add `--expect` to check final registers. It is repeatable, and the exit code is 0 only if every check matches (1 if any does not), so it works as a grader or in CI:
 
 ```sh
-riscvsim run sum.s --expect x3=30
+riscvsim run sum.s --expect t2=30
 ```
 
 ```text
 ✓ sum.s · 3 instructions · RV32IM 5-stage pipeline
 
-  reg  abi   hex         decimal
-● x1   ra    0x0000000a       10
-● x2   sp    0x00000014       20
-● x3   gp    0x0000001e       30
+  reg  abi   hex            decimal
+  x2   sp    0x7ffffffc  2147483644
+● x5   t0    0x0000000a          10
+● x6   t1    0x00000014          20
+● x7   t2    0x0000001e          30
+  ● changed by the program; other rows kept their starting value
 
 ✓ program complete
   7 cycles · 3 instructions · CPI 2.33 · 0 stalls · 0 mispredictions
 
-✓ x3 = 30
+✓ t2 = 30
 ```
 
 ## Commands

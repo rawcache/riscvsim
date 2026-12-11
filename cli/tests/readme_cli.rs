@@ -34,7 +34,7 @@ fn demo_piped() -> String {
 }
 
 /// The README's sum.s (run D2, Quick start).
-const SUM_S: &str = "addi x1, x0, 10\naddi x2, x0, 20\nadd x3, x1, x2\n";
+const SUM_S: &str = "addi t0, zero, 10\naddi t1, zero, 20\nadd t2, t0, t1\n";
 
 /// Runs riscvsim with `args` in a fresh folder holding sum.s; stdout and exit code.
 fn run_sum(args: &[&str]) -> (String, i32) {
@@ -65,15 +65,15 @@ fn run_sum(args: &[&str]) -> (String, i32) {
 fn quick_start_blocks_are_the_real_output() {
     let Some(text) = readme() else { return };
     assert!(text.contains(&format!("```asm\n{SUM_S}```")), "README Quick start must show sum.s as:\n{SUM_S}");
-    for args in [&["run", "sum.s"][..], &["run", "sum.s", "--expect", "x3=30"][..]] {
+    for args in [&["run", "sum.s"][..], &["run", "sum.s", "--expect", "t2=30"][..]] {
         let (out, code) = run_sum(args);
         assert_eq!(code, 0, "riscvsim {} should pass", args.join(" "));
         let shown = format!("```sh\nriscvsim {}\n```\n\n```text\n{}\n```", args.join(" "), out.trim_end());
         assert!(text.contains(&shown), "README block for `riscvsim {}` differs from the real output:\n{out}", args.join(" "));
     }
-    let (out, code) = run_sum(&["run", "sum.s", "--expect", "x3=31"]);
+    let (out, code) = run_sum(&["run", "sum.s", "--expect", "t2=31"]);
     assert_eq!(code, 1, "a failing check exits 1, as the README says");
-    assert!(out.contains("x3 expected 31, got 30"), "{out}");
+    assert!(out.contains("t2 expected 31, got 30"), "{out}");
     assert!(text.contains("the exit code is 0 only if every check matches (1 if any does not)"));
 }
 
