@@ -5,7 +5,8 @@
 use sim_engine::limits::*;
 use sim_engine::*;
 
-const DOCS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/docs/index.html");
+// Run J (C1): the subset tables and limits live on the Simulator guide page.
+const DOCS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/docs/simulator/index.html");
 
 /// The docs page lives in `frontend/`, which only the full repository has.
 /// When the crates are checked out on their own the file is absent and the
@@ -15,10 +16,10 @@ fn docs() -> Option<String> {
     match std::fs::read_to_string(DOCS_PATH) {
         Ok(s) => Some(s),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("note: skipping docs check, frontend/docs/index.html not present (crates-only checkout)");
+            eprintln!("note: skipping docs check, frontend/docs/simulator/index.html not present (crates-only checkout)");
             None
         }
-        Err(e) => panic!("frontend/docs/index.html: {e}"),
+        Err(e) => panic!("frontend/docs/simulator/index.html: {e}"),
     }
 }
 

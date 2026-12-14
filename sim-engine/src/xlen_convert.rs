@@ -317,7 +317,7 @@ pub fn rv32_to_rv64(source: &str) -> Result<String, XlenConvertError> {
     };
 
     let mut output = String::from(
-        "# Converted by StudyRISCV: RV32IM to RV64IM\n\
+        "# Converted by studyriscv: RV32IM to RV64IM\n\
          # RV64 word operations preserve RV32 wraparound and signed values.\n",
     );
     for line in parse_source(source) {
@@ -522,7 +522,7 @@ fn narrow_li_literal(line: &SourceLine) -> Result<String, XlenConvertError> {
 pub fn rv64_to_rv32(source: &str) -> Result<String, XlenConvertError> {
     let program = assemble64(source).map_err(first_source_error64)?;
     let mut output = String::from(
-        "# Converted by StudyRISCV: RV64IM to RV32IM\n\
+        "# Converted by studyriscv: RV64IM to RV32IM\n\
          # The source passed strict 32-bit-safe narrowing validation.\n",
     );
     for line in parse_source(source) {

@@ -16,24 +16,24 @@ pub const SAMPLES: &[Sample] = &[
         name: "Add + forwarding",
         file: "add-forward.s",
         source: "# each add uses the previous result (watch the forwarded values travel)
-addi x1, x0, 5
-addi x2, x1, 3
-add  x3, x2, x1
+addi t0, zero, 5
+addi t1, t0, 3
+add  t2, t1, t0
 ",
         xlen: 32,
     },
     Sample {
         name: "Load-use stall",
         file: "load-use.s",
-        source: "# the add needs x1 one cycle before the load can deliver it (one stall)
+        source: "# the add needs t1 one cycle before the load can deliver it (one stall)
 .data
 value:  .word 41
 
 .text
-addi x4, x0, 1
-la   x2, value
-lw   x1, 0(x2)
-add  x3, x1, x4
+addi t3, zero, 1
+la   t0, value
+lw   t1, 0(t0)
+add  t2, t1, t3
 ",
         xlen: 32,
     },
@@ -41,13 +41,13 @@ add  x3, x1, x4
         name: "Branch prediction",
         file: "branch-loop.s",
         source: "# a 3x loop: the predictor misses cold, learns, then misses the exit
-addi x1, x0, 3
-addi x2, x0, 0
+addi t0, zero, 3
+addi t1, zero, 0
 loop:
-addi x2, x2, 1
-addi x1, x1, -1
-bne  x1, x0, loop
-addi x3, x0, 99
+addi t1, t1, 1
+addi t0, t0, -1
+bne  t0, zero, loop
+addi t2, zero, 99
 ",
         xlen: 32,
     },

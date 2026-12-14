@@ -2,7 +2,7 @@
 name = "sim-engine"
 version = "0.2.0"
 edition = "2021"
-description = "Shared RV32IM assembler + 5-stage pipeline simulator core for StudyRISC-V (browser WASM and riscvsim CLI)"
+description = "Shared RV32IM assembler + 5-stage pipeline simulator core for studyriscv (browser WASM and riscvsim CLI)"
 
 [lib]
 name = "sim_engine"

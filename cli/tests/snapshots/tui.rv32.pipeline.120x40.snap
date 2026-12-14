@@ -1,17 +1,17 @@
  ❯_ riscvsim v0.3.0  ·  add-forward.s  ·  cycle 4  ·  pc 0x0000000c                                                  ✕
 ╭ source · add-forward.s ────────────────────╮╭────────────────────────────────────────────────────────────────────────╮
 │  1 # each add uses the previous result (wa…││  Pipeline    Registers · Memory                                        │
-│  2 addi x1, x0, 5 ‹MEM›                    ││╭IF·Fetch────╮ ╭ID·Decode──╮ ╭EX·Execute──╮ ╭MEM·Memory─╮ ╭WB·Writeback╮│
-│▶ 3 addi x2, x1, 3 ‹EX›                     │││—           │ │add x3,x2… │ │addi x2,x1,3│ │addi x1,x0…│ │—           ││
-│  4 add  x3, x2, x1 ‹ID›                    │││            │ │           │ │            │ │           │ │            ││
+│  2 addi t0, zero, 5 ‹MEM›                  ││╭IF·Fetch────╮ ╭ID·Decode──╮ ╭EX·Execute──╮ ╭MEM·Memory─╮ ╭WB·Writeback╮│
+│▶ 3 addi t1, t0, 3 ‹EX›                     │││—           │ │add t2,t1… │ │addi t1,t0,3│ │addi t0…   │ │—           ││
+│  4 add  t2, t1, t0 ‹ID›                    │││            │ │           │ │            │ │           │ │            ││
 │                                            │││            │ │0x00000008 │ │0x00000004  │ │0x00000000 │ │            ││
 │                                            ││╰────────────╯ ╰───────────╯ ╰────────────╯ ╰───────────╯ ╰────────────╯│
 │                                            ││                                                                        │
 │                                            ││                                                                        │
 │                                            ││                                                                        │
-│                                            ││› addi x2 needs x1 from addi x1, so it is forwarded from the EX/MEM     │
+│                                            ││› addi x6 needs x5 from addi x5, so it is forwarded from the EX/MEM     │
 │                                            ││  pipeline register and nobody waits.                                   │
-│                                            ││forward x1: EX/MEM → EX (rs1)                                           │
+│                                            ││forward x5: EX/MEM → EX (rs1)                                           │
 │                                            ││                                                                        │
 │                                            ││                                                                        │
 │                                            ││                                                                        │

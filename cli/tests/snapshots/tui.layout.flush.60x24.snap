@@ -2,10 +2,10 @@
 ╭──────────────────────────────────────────────────────────╮
 │  Pipeline    Registers · Memory                          │
 │ IF  —                                                    │
-│ ID  addi x3, x0, 99                            ✗ flushed │
-│ EX  bne x1, x0, loop                  ◂ x1=2 from EX/MEM │
-│ MEM addi x1, x1, -1                           0x0000000c │
-│ WB  addi x2, x2, 1                            0x00000008 │
+│ ID  addi t2, zero, 99                          ✗ flushed │
+│ EX  bne t0, zero, loop                ◂ x5=2 from EX/MEM │
+│ MEM addi t0, t0, -1                           0x0000000c │
+│ WB  addi t1, t1, 1                            0x00000008 │
 │                                                          │
 │✗ The branch was wrong (bne was guessed not taken, but it │
 │  was taken), so one instruction was thrown away.         │
@@ -14,9 +14,9 @@
 ╭ terminal ────────────────────────────────────────────────╮
 │Assembling program...                                     │
 │✓ assembled 6 instructions                                │
-│addi x1, x0, 3  x1: 0 -> 3                                │
-│addi x2, x0, 0  x2: 2147483644 -> 0                       │
-│addi x2, x2, 1  x2: 0 -> 1                                │
+│addi t0, zero, 3  x5: 0 -> 3                              │
+│addi t1, zero, 0  x6: 0 -> 0                              │
+│addi t1, t1, 1  x6: 0 -> 1                                │
 ╰──────────────────────────────────────────────────────────╯
  [ Assemble ]  [ ◀ Back ]  [ Step ▶ ]  [ ▶ Run ]
  speed ├━━━━━━━●───────┤ 10 cyc/s sample ▾ branch-loop.s

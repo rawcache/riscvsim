@@ -15,7 +15,7 @@ pub mod report;
 pub mod translate;
 pub mod xlen_convert;
 
-/// Memory map (matches the rest of StudyRISC-V — do not change).
+/// Memory map (matches the rest of studyriscv — do not change).
 pub const TEXT_BASE: u32 = 0x0000_0000;
 pub const DATA_BASE: u32 = 0x1000_0000;
 /// Data segment size: 4 MiB is plenty for MVP-scale programs.

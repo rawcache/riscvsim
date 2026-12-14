@@ -99,7 +99,8 @@ fn name_of(snap: &Snapshot, text: &str) -> String {
         .filter(|t| mnemonic(t) == m)
         .count();
     match text.split_whitespace().nth(1).map(|op| op.trim_end_matches(',')) {
-        Some(op) if same > 1 && !op.is_empty() => format!("{m} {op}"),
+        // Registers are named one way in a sentence: "addi x6 needs x5", even when the source says t1 and t0.
+        Some(op) if same > 1 && !op.is_empty() => format!("{m} {}", x_name(op)),
         _ => m.to_string(),
     }
 }
@@ -142,7 +143,7 @@ fn names_of_pair(a: &str, b: &str) -> (String, String) {
     let short = |text: &str| {
         let m = mnemonic(text);
         match text.split_whitespace().nth(1).map(|op| op.trim_end_matches(',')) {
-            Some(op) if !op.is_empty() => format!("{m} {op}"),
+            Some(op) if !op.is_empty() => format!("{m} {}", x_name(op)),
             _ => m.to_string(),
         }
     };
@@ -327,7 +328,7 @@ mod tests {
         let src = crate::tui::samples::SAMPLES[1].source;
         assert_eq!(
             first(src, Kind::Stall),
-            "lw is reading memory. add must wait one cycle because it needs x1 from lw."
+            "lw is reading memory. add must wait one cycle because it needs x6 from lw."
         );
     }
 
@@ -336,7 +337,7 @@ mod tests {
         let src = crate::tui::samples::SAMPLES[0].source;
         assert_eq!(
             first(src, Kind::Forward),
-            "addi x2 needs x1 from addi x1, so it is forwarded from the EX/MEM pipeline register and nobody waits."
+            "addi x6 needs x5 from addi x5, so it is forwarded from the EX/MEM pipeline register and nobody waits."
         );
     }
 

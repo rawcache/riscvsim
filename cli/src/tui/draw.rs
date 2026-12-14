@@ -2017,7 +2017,7 @@ mod tests {
             // source pane: the executing line is marked
             assert!(pipe.contains("▶"), "{pipe}");
             // pipeline pane: the shared why line sits under the stages
-            assert!(pipe.contains("› addi x2 needs x1 from addi x1"), "why line missing at {w}x{h}:\n{pipe}");
+            assert!(pipe.contains("› addi x6 needs x5 from addi x5"), "why line missing at {w}x{h}:\n{pipe}");
             // footer shows the speed
             assert!(pipe.lines().last().unwrap().contains("speed 10 cyc/s") || w < 100, "{pipe}");
             save(&format!("pane.pipeline.{w}x{h}"), &pipe);
@@ -2291,14 +2291,14 @@ mod tests {
         let first = render(&mut app, 120, 40);
         std::thread::sleep(std::time::Duration::from_millis(120));
         assert_eq!(render(&mut app, 120, 40), first, "real time passing changes nothing");
-        assert!(first.contains("[x2=268435456]"), "{first}");
+        assert!(first.contains("[x5=268435456]"), "{first}");
         // What a slower runner used to draw: the chip has moved on...
         app.clock = Clock::Frozen(start + std::time::Duration::from_millis(100));
         assert_ne!(render(&mut app, 120, 40), first);
         // ...or already settled into its label.
         app.clock = Clock::Frozen(start + std::time::Duration::from_secs(1));
         let settled = render(&mut app, 120, 40);
-        assert!(settled.contains("x2 (EX/MEM)") && !settled.contains("[x2="), "{settled}");
+        assert!(settled.contains("x5 (EX/MEM)") && !settled.contains("[x5="), "{settled}");
     }
 
     #[test]

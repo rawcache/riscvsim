@@ -1,4 +1,4 @@
-//! riscvsim — StudyRISC-V's terminal simulator.
+//! riscvsim — studyriscv's terminal simulator.
 //!
 //!   riscvsim run <file.s> [--verbose] [--limit N] [--xlen=32|64] [--json]
 //!   riscvsim demo [n|name]

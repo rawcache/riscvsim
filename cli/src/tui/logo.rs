@@ -1,4 +1,4 @@
-//! The StudyRISC-V chip mark, rendered in the terminal.
+//! The studyriscv chip mark, rendered in the terminal.
 //!
 //! Proportions follow the actual brand mark (favicon.png): the `❯_` prompt
 //! glyph is the dominant element — a solid-filled chevron built from block
