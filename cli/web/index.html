@@ -1289,7 +1289,9 @@
     import { initLessonMode } from "/src/lesson-mode.ts";
     import { initWorkspaceShell } from "/src/workspace-shell.ts";
     // Run E: lesson routes keep only the account controls in the workspace's own bar; the playground has the site header.
-    if (document.documentElement.hasAttribute("data-lesson-route")) initNav({ activePage: "learn", accountSlot: "wsAccount" });
+    // Run P (4): a lesson that needs an account, signed out, shows its preview with the site header and footer.
+    if (document.documentElement.hasAttribute("data-lesson-gated")) initNav({ activePage: "learn" });
+    else if (document.documentElement.hasAttribute("data-lesson-route")) initNav({ activePage: "learn", accountSlot: "wsAccount" });
     else initNav({ activePage: "simulator", footer: false });
     initWorkspaceShell();
     initGate();
