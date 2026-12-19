@@ -60,7 +60,7 @@
 </script>
 <script data-theme-boot>
   (function () {
-    var d = document.documentElement, t = "dark", r;
+    var d = document.documentElement, f = d.getAttribute("data-theme-default") === "light" ? "light" : "dark", t = f, r;
     try {
       var q = new URLSearchParams(window.location.search).get("theme");
       var s = window.localStorage.getItem("srv.theme");
@@ -68,8 +68,8 @@
         s = window.localStorage.getItem("studyriscv-theme") || window.localStorage.getItem("sriscv-theme");
         if (s !== "light" && s !== "dark") s = null;
       }
-      t = q === "light" || q === "dark" ? q : (s || "dark");
-    } catch (e) { /* storage unavailable: dark */ }
+      t = q === "light" || q === "dark" ? q : (s || f);
+    } catch (e) { /* storage unavailable: the page default */ }
     r = t;
     if (t === "system") {
       try { r = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"; } catch (e) { r = "dark"; }
