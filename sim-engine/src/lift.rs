@@ -5,8 +5,9 @@
 //! subset `c_to_asm` accepts, so every complete lift can be compiled back
 //! and run against the original (tests/asm_lift.rs does exactly that).
 //!
-//! This is not `asm_to_c`: that function writes annotated, non-compilable
-//! pseudocode for the translation tab and is left unchanged.
+//! Since Run U2 this is the only RV32 assembly-to-C path: the CLI
+//! (`translate --from rv32 --to c`), the wasm export and the simulator's C
+//! view all call it. RV64 keeps the pseudocode view in `asm64_to_c`.
 //!
 //! Correctness rule: a function is either lifted to C that means the same
 //! thing, or kept whole as a commented block of its original assembly with
@@ -17,6 +18,22 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
+/// Which registers count as the program's result when it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Outputs {
+    /// Only `main`'s return value (a0), the C translator's convention. The round-trip
+    /// tests use this: the lifted C must compile back to the same a0.
+    #[default]
+    ReturnValue,
+    /// Every register the program writes, as the simulator's register view shows them.
+    /// Locals keep their register names, every write stays, and the C ends with a
+    /// comment listing the registers the program leaves set.
+    Registers,
+    /// `Registers` when the program has no `main` label or never returns from it
+    /// (a simulator program that ends with `ecall` or runs off its end), else `ReturnValue`.
+    Auto,
+}
+
 /// Options for [`lift_to_c`].
 #[derive(Debug, Clone)]
 pub struct LiftOptions {
@@ -24,11 +41,20 @@ pub struct LiftOptions {
     pub entry: Option<String>,
     /// Upper bound on basic blocks across the program; larger inputs are kept as assembly.
     pub max_blocks: usize,
+    /// The observed outputs (see [`Outputs`]).
+    pub outputs: Outputs,
 }
 
 impl Default for LiftOptions {
     fn default() -> Self {
-        Self { entry: None, max_blocks: 4096 }
+        Self { entry: None, max_blocks: 4096, outputs: Outputs::ReturnValue }
+    }
+}
+
+impl LiftOptions {
+    /// What the CLI and the simulator's C view use: `Outputs::Auto`.
+    pub fn simulator() -> Self {
+        Self { outputs: Outputs::Auto, ..Self::default() }
     }
 }
 
@@ -87,6 +113,8 @@ struct Rcx {
     unsigned: HashSet<String>,
     signed_use: RefCell<HashSet<String>>,
     unsigned_use: RefCell<HashSet<String>>,
+    /// `Outputs::Registers`: the registers the entry function's final ecall reads.
+    observed: Option<Vec<u8>>,
 }
 
 thread_local! {
@@ -508,7 +536,10 @@ fn use_def_at(ins: &AsmInstr, sums: &HashMap<usize, Summary>, returns: bool, is_
         }
         Jal => {}
         Jalr => {
-            if is_ret(ins) && returns {
+            let observed = if is_entry && is_ret(ins) { RCX.with(|c| c.borrow().observed.clone()) } else { None };
+            if let Some(regs) = observed {
+                u.extend(regs);
+            } else if is_ret(ins) && returns {
                 u.push(10);
             }
         }
@@ -522,7 +553,10 @@ fn use_def_at(ins: &AsmInstr, sums: &HashMap<usize, Summary>, returns: bool, is_
         }
         Ecall | Ebreak => {
             if is_entry {
-                u.push(10);
+                match RCX.with(|c| c.borrow().observed.clone()) {
+                    Some(regs) => u.extend(regs),
+                    None => u.push(10),
+                }
             }
         }
         Fence => {}
@@ -601,6 +635,9 @@ fn ident(s: &str) -> Option<String> {
     ok.then(|| s.to_string())
 }
 
+/// Deepest if/loop nesting the lifter structures; deeper functions stay assembly.
+const MAX_LIFT_DEPTH: usize = 32;
+
 enum Exit {
     Block(usize),
     Done,
@@ -642,6 +679,13 @@ struct Cx<'a> {
     tmp: usize,
     loops: Vec<(usize, usize)>,
     used_names: HashSet<String>,
+    /// Live registers after each instruction of a block, computed once per block
+    /// (Run U2: recomputing per call was quadratic in the block length).
+    live_cache: RefCell<HashMap<usize, Vec<BTreeSet<u8>>>>,
+    /// `Outputs::Registers` in the entry function: the registers it writes, all results.
+    observed: Option<Vec<u8>>,
+    /// Registers the entry function reads before writing: declared `= 0` (the simulator's start).
+    zero_inits: Vec<String>,
 }
 
 impl<'a> Cx<'a> {
@@ -812,15 +856,32 @@ impl<'a> Cx<'a> {
     /// Live registers after instruction `i` within its block.
     fn live_after(&self, b: usize, i: usize) -> BTreeSet<u8> {
         let end = self.f.blocks[&b];
-        let mut live = self.live_out[&b].clone();
-        for j in ((i + 1)..=end).rev() {
+        let step = |live: &mut BTreeSet<u8>, j: usize| {
             let (u, d) = use_def_at(self.ins(j), self.sums, self.returns, self.f.is_entry, self.f.saves.contains(&j));
             for x in d {
                 live.remove(&x);
             }
             live.extend(u);
+        };
+        if i < b || i > end {
+            let mut live = self.live_out[&b].clone();
+            for j in ((i + 1)..=end).rev() {
+                step(&mut live, j);
+            }
+            return live;
         }
-        live
+        let mut cache = self.live_cache.borrow_mut();
+        let after = cache.entry(b).or_insert_with(|| {
+            // after[k]: live after instruction b + k, walking back from the block's live-out set
+            let mut after = vec![BTreeSet::new(); end + 1 - b];
+            let mut live = self.live_out[&b].clone();
+            for j in (b..=end).rev() {
+                after[j - b] = live.clone();
+                step(&mut live, j);
+            }
+            after
+        });
+        after[i - b].clone()
     }
 
     fn reset_state(&mut self, b: usize) {
@@ -1056,7 +1117,15 @@ impl<'a> Cx<'a> {
         }
         if rd != 0 {
             if let Some(v) = val {
-                self.state.insert(rd, v);
+                if self.observed.as_ref().is_some_and(|o| o.contains(&rd)) {
+                    // Every register is a visible result: keep each write, under the register's name.
+                    let name = Self::reg_name(rd);
+                    self.state.remove(&rd);
+                    self.assign(depth, name.clone(), v);
+                    self.state.insert(rd, E::Var(name));
+                } else {
+                    self.state.insert(rd, v);
+                }
             }
         }
         // drop dead values so they never force spills
@@ -1134,7 +1203,20 @@ impl<'a> Cx<'a> {
         })
     }
 
+    /// `Outputs::Registers`: before the entry function ends, one comment naming the registers it leaves set.
+    fn note_outputs(&mut self, depth: usize) {
+        let Some(obs) = self.observed.clone() else { return };
+        let set: Vec<&str> = obs.iter().filter(|r| self.state.get(r).map_or(true, |e| !e.has_poison())).map(|&r| abi_name(r)).collect();
+        if !set.is_empty() {
+            self.emit(depth, format!("/* registers left set: {} */", set.join(", ")), &[]);
+        }
+    }
+
     fn ret_value(&self, ins: &AsmInstr) -> Result<String, Fail> {
+        if let Some(obs) = &self.observed {
+            let a0 = obs.contains(&10) && self.state.get(&10).map_or(true, |e| !e.has_poison());
+            return Ok(if a0 { format!("return {};", self.read(10, ins)?.render()) } else { "return 0;".into() });
+        }
         if self.f.is_entry || self.returns {
             let v = self.read(10, ins)?;
             self.check(&v, ins)?;
@@ -1163,6 +1245,12 @@ impl<'a> Cx<'a> {
 
     /// Structure blocks from `start` while they lie in [start, stop).
     fn seq(&mut self, start: usize, stop: usize, depth: usize) -> Result<Exit, Fail> {
+        // Each nested if or loop recurses here (three frames per loop): past MAX_LIFT_DEPTH the
+        // function is kept as assembly rather than risking the 1 MiB wasm stack (tests/stack_budget.rs).
+        if depth > MAX_LIFT_DEPTH {
+            let at = self.ins(start.min(self.prog.instrs.len() - 1));
+            return fail(at, format!("nested more than {MAX_LIFT_DEPTH} levels deep"));
+        }
         let mut b = start;
         let mut first = true;
         loop {
@@ -1275,6 +1363,7 @@ impl<'a> Cx<'a> {
                 }
                 self.note(term.line as u32);
                 let r = self.ret_value(term)?;
+                self.note_outputs(depth);
                 self.emit(depth, r, &[]);
                 return Ok(Exit::Done);
             }
@@ -1340,6 +1429,7 @@ impl<'a> Cx<'a> {
                 self.run_block(b, body_end, depth)?;
                 self.note(term.line as u32);
                 let r = self.ret_value(term)?;
+                self.note_outputs(depth);
                 self.emit(depth, r, &[]);
                 return Ok(Exit::Done);
             }
@@ -1363,6 +1453,7 @@ impl<'a> Cx<'a> {
         }
         self.note(term.line as u32);
         let r = self.ret_value(term)?;
+        self.note_outputs(depth);
         self.emit(depth, r, &[]);
         Ok(Exit::Done)
     }
@@ -1608,6 +1699,9 @@ fn lift_function_once(
         tmp: 0,
         loops: Vec::new(),
         used_names,
+        live_cache: RefCell::new(HashMap::new()),
+        zero_inits: Vec::new(),
+        observed: if f.is_entry { RCX.with(|c| c.borrow().observed.clone()) } else { None },
     };
     if f.is_entry {
         // the simulator starts every register other than sp at zero
@@ -1660,6 +1754,12 @@ fn lift_function_once(
     }
     let mut body: Vec<Line> = cx.lines.drain(..).collect();
     make_for_loops(&mut body);
+    // The entry's starting zeros are already in the declarations (`int a0 = 0;`): drop the
+    // `a0 = 0;` lines that would repeat them, unless a for loop took one as its init.
+    let zero_inits: HashSet<String> = cx.zero_inits.iter().map(|n| format!("{n} = 0;")).collect();
+    while body.first().is_some_and(|l| l.depth == 1 && zero_inits.contains(&l.text)) {
+        body.remove(0);
+    }
     out.extend(body);
     out.push(Line { depth: 0, text: "}".into(), asm: vec![last_line] });
     let mut pnames: HashSet<String> = params.iter().cloned().collect();
@@ -1735,6 +1835,7 @@ impl<'a> Cx<'a> {
         for (r, e) in initial {
             let name = Cx::reg_name(r);
             self.reg_locals.insert(name.clone());
+            self.zero_inits.push(name.clone());
             self.emit(1, format!("{name} = {};", e.render()), &[self.prog.instrs[self.f.start].line as u32]);
         }
         self.state.clear();
@@ -1858,6 +1959,30 @@ pub fn lift_to_c(src: &str, opts: &LiftOptions) -> Result<LiftResult, LiftError>
     for (s, f) in funcs.iter_mut() {
         f.name = names[s].clone();
     }
+    // Observed outputs: in Registers mode the entry's final ecall reads every register it writes.
+    let registers = match opts.outputs {
+        Outputs::ReturnValue => false,
+        Outputs::Registers => true,
+        Outputs::Auto => match prog.labels.iter().find(|(n, a)| n == "main" && *a < crate::DATA_BASE) {
+            None => true,
+            Some((_, a)) => {
+                let (body, _, _) = explore(&prog, (*a / 4) as usize, &mut BTreeSet::new());
+                !body.iter().any(|&i| is_ret(&prog.instrs[i]))
+            }
+        },
+    };
+    let observed = registers.then(|| {
+        let f = &funcs[&entry];
+        let mut regs: BTreeSet<u8> = BTreeSet::new();
+        for &i in &f.body {
+            let ins = &prog.instrs[i];
+            if !is_branch(ins.op) && !matches!(ins.op, Op::Sb | Op::Sh | Op::Sw | Op::Jal | Op::Jalr | Op::Ecall | Op::Ebreak | Op::Fence) && ins.rd > 2 {
+                regs.insert(ins.rd);
+            }
+        }
+        regs.into_iter().collect::<Vec<u8>>()
+    });
+    RCX.with(|c| c.borrow_mut().observed = observed);
     // summaries to a fixpoint: params are the a-registers read before written, returns when a0 is written
     let mut sums: HashMap<usize, Summary> = funcs.keys().map(|&s| (s, Summary::default())).collect();
     for (&s, f) in &funcs {

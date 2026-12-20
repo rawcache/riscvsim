@@ -16,6 +16,7 @@
 //! Exit codes: 0 ok · 1 a problem with the program or input (assembly or
 //! translation error, trap, memory fault, step limit, unreadable file, busy
 //! port) · 2 usage error (unknown command or option, missing argument) ·
+//! 3 `translate --from rv32 --to c` kept part of the program as assembly ·
 //! 130 stopped with Ctrl-C.
 //!
 //! Startup does no work beyond parsing arguments: no tables are built, no
@@ -52,6 +53,9 @@ pub const EXIT_USAGE: u8 = 2;
 /// Assembly and translation errors are problems with the input: exit 1,
 /// like every other problem with the program (see the exit codes above).
 pub const EXIT_ASSEMBLY: u8 = 1;
+/// `translate --from rv32 --to c` wrote C, but kept part of the program as
+/// commented assembly (the lifter's warnings say which lines and why).
+pub const EXIT_PARTIAL: u8 = 3;
 
 // ---------------------------------------------------------------------------
 // Help, home screen, version
@@ -152,7 +156,7 @@ fn help_text(p: &Paint) -> String {
 Run 'riscvsim <command> --help' for a command's options.
 {exit}
   0 ok {dot} 1 a problem with the program or input {dot} 2 usage error
-  130 stopped with Ctrl-C
+  3 translate kept part of the program as assembly {dot} 130 stopped with Ctrl-C
 Docs: {DOCS_URL}",
         title = h("riscvsim"),
         ver = p.gray(&format!("v{VERSION}")),
@@ -319,8 +323,13 @@ fn translate_help(p: &Paint) -> String {
 
 Languages: rv32 (or asm), rv64, c, cpp, rust. A documented subset of C,
 C++ and Rust compiles to rv32 or rv64 assembly and translates between the
-three; --subset LANG lists exactly what it accepts. rv32 and rv64 lift to
-C pseudocode and convert between each other.
+three; --subset LANG lists exactly what it accepts. rv32 and rv64 convert
+between each other.
+
+rv32 to c lifts assembly to C that compiles back to the same behavior.
+A function it cannot express is kept whole as commented assembly, with a
+warning on stderr naming the line; the exit code is then 3. rv64 to c
+writes annotated pseudocode.
 
 The result goes to stdout, or to the file given with -o. Errors point at
 the line and say what to change; the exit code is 1 for a translation error.
@@ -337,6 +346,7 @@ the line and say what to change; the exit code is 1 for a translation error.
   riscvsim translate --from c --to rv64 prog.c
   riscvsim translate --from c --to rv32 prog.c -o prog.s && riscvsim run prog.s
   riscvsim translate --from rust --to c lib.rs -o lib.c
+  riscvsim translate --from rv32 --to c prog.s
   riscvsim translate --subset c",
         dot = p.dot(),
         title = p.bold("riscvsim translate"),
@@ -1063,6 +1073,9 @@ fn cmd_translate(args: &Args) -> ExitCode {
     if args.has(&["--annotate"]) {
         return translate_annotated(from, to, path, &source, args.value(&["-o", "--output"]));
     }
+    if lang_label(from) == "RV32" && lang_label(to) == "C" {
+        return translate_lift(path, &source, args.value(&["-o", "--output"]));
+    }
     match sim_engine::report::translate(from, to, &source) {
         Ok(output) => {
             let target = lang_label(to);
@@ -1117,6 +1130,51 @@ fn cmd_translate(args: &Args) -> ExitCode {
             eprint!("{}", d.render(&e, term::width()));
             ExitCode::from(EXIT_ASSEMBLY)
         }
+    }
+}
+
+/// `translate --from rv32 --to c`: the lifter's C on stdout (or -o), each
+/// warning on stderr as `path:line: warning: message`. Exit 0 when every
+/// function was lifted, 3 when some were kept as commented assembly.
+fn translate_lift(path: &str, source: &str, out_path: Option<&str>) -> ExitCode {
+    let e = Paint::stderr();
+    let lifted = match sim_engine::lift_to_c(source, &sim_engine::LiftOptions::simulator()) {
+        Ok(lifted) => lifted,
+        Err(error) => {
+            let d = diag::Diagnostic::from_engine(path, source, error.line, &error.message);
+            eprint!("{}", d.render(&e, term::width()));
+            return ExitCode::from(EXIT_ASSEMBLY);
+        }
+    };
+    for w in &lifted.warnings {
+        eprintln!("{path}:{}: {}{} {}", w.asm_line, e.warn_bold("warning"), e.bold(":"), w.message);
+    }
+    let what = run::plural(lifted.c.lines().count() as u64, "line");
+    let header = if lifted.complete {
+        format!("{} RV32 to C, {what}", e.ok_mark())
+    } else {
+        format!("{} RV32 to C, {what}, partial: {} kept as assembly", e.warn_mark(), run::plural(lifted.warnings.len() as u64, "part"))
+    };
+    match out_path {
+        Some(out_path) => {
+            if let Err(error) = std::fs::write(out_path, &lifted.c) {
+                eprintln!("{}{} could not write {out_path}: {}", e.error_bold("error"), e.bold(":"), io_reason(&error));
+                eprintln!("  {}", e.gray("check that the folder exists and you can write to it"));
+                return ExitCode::from(EXIT_RUNTIME);
+            }
+            eprintln!("{header} {} {out_path}", e.gray(e.sym("→", "->")));
+        }
+        None => {
+            if term::Stream::Stderr.is_tty() {
+                eprintln!("{header}");
+            }
+            print!("{}", lifted.c);
+        }
+    }
+    if lifted.complete {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(EXIT_PARTIAL)
     }
 }
 

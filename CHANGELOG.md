@@ -56,6 +56,13 @@ instead of replacing an existing release or asset.
   limits and translation subsets.
 
 ### Changed
+- `riscvsim translate --from rv32 --to c` now lifts assembly to C that
+  compiles back to the same program, instead of pseudocode. The C goes to
+  stdout and warnings to stderr; a function that cannot be expressed in C is
+  kept as commented assembly and the exit code is 3 (0 when the whole
+  program was lifted). A program with no `main` that returns keeps every
+  register it writes as a local of the same name and ends with a comment
+  listing the registers it leaves set. RV64 to C is unchanged.
 - `--version` and `--help` say the translators handle a documented subset
   of C, C++ and Rust.
 - Exit codes: 0 ok, 1 a problem with the program or input (assembly and

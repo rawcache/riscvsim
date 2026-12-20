@@ -271,3 +271,80 @@ fn corpus_round_trips() {
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n\n"));
 }
+
+// ───────────────────────── Run U2: simulator outputs ─────────────────────────
+
+/// The simulator's default sample: no main, every register is a visible result.
+const SIM_SAMPLE: &str = "addi t0, zero, 5\naddi t1, t0, 3\nadd t2, t1, t0\n";
+
+fn body_lines(c: &str) -> Vec<&str> {
+    c.lines().map(str::trim).filter(|l| !l.is_empty()).collect()
+}
+
+#[test]
+fn simulator_mode_keeps_every_register_write_in_order() {
+    let r = lift_to_c(SIM_SAMPLE, &LiftOptions::simulator()).unwrap();
+    assert!(r.complete, "{}", r.c);
+    assert_eq!(
+        body_lines(&r.c),
+        ["int main() {", "int t0 = 5;", "int t1 = t0 + 3;", "int t2 = t1 + t0;", "/* registers left set: t0, t1, t2 */", "return 0;", "}"],
+        "{}",
+        r.c
+    );
+    // Each assignment maps back to the instruction that wrote the register.
+    let line_of = |text: &str| {
+        let k = r.c.lines().position(|l| l.trim() == text).unwrap() as u32 + 1;
+        r.line_map.iter().find(|m| m.c_line == k).unwrap().asm_lines.clone()
+    };
+    assert_eq!(line_of("int t0 = 5;"), [1]);
+    assert_eq!(line_of("int t1 = t0 + 3;"), [2]);
+    assert_eq!(line_of("int t2 = t1 + t0;"), [3]);
+    // Still C the translator accepts.
+    c_to_asm(&r.c).unwrap_or_else(|e| panic!("line {}: {}\n{}", e.line, e.message, r.c));
+}
+
+#[test]
+fn simulator_mode_keeps_a_lone_write_and_returns_a0_when_written() {
+    let r = lift_to_c("addi t2, zero, 9\n", &LiftOptions::simulator()).unwrap();
+    assert_eq!(body_lines(&r.c), ["int main() {", "int t2 = 9;", "/* registers left set: t2 */", "return 0;", "}"], "{}", r.c);
+    let r = lift_to_c("add t0, t1, a0\naddi a0, t0, 1\necall\n", &LiftOptions::simulator()).unwrap();
+    let lines = body_lines(&r.c);
+    assert!(lines.contains(&"int t0 = t1 + a0;") && lines.contains(&"a0 = t0 + 1;"), "{}", r.c);
+    assert_eq!(lines[lines.len() - 3..], ["/* registers left set: t0, a0 */", "return a0;", "}"], "{}", r.c);
+}
+
+#[test]
+fn starting_zeros_are_declared_once_never_reassigned() {
+    for opts in [LiftOptions::default(), LiftOptions::simulator()] {
+        for src in [SIM_SAMPLE, "add t0, t1, a0\naddi a0, t0, 1\necall\n"] {
+            let c = lift_to_c(src, &opts).unwrap().c;
+            let lines = body_lines(&c);
+            for w in lines.windows(2) {
+                if let Some(decl) = w[0].strip_prefix("int ") {
+                    assert_ne!(decl, w[1], "redundant assignment after its declaration\n{c}");
+                }
+            }
+            for n in ["a0", "t0", "t1"] {
+                let decl = format!("int {n} = 0;");
+                let again = format!("{n} = 0;");
+                assert!(!(lines.contains(&decl.as_str()) && lines.contains(&again.as_str())), "{c}");
+            }
+        }
+    }
+    // a0-only mode: the sample's registers are dead, so main only returns.
+    let c = lift_to_c(SIM_SAMPLE, &LiftOptions::default()).unwrap().c;
+    assert_eq!(body_lines(&c), ["int main() {", "int a0 = 0;", "return a0;", "}"], "{c}");
+}
+
+#[test]
+fn a_main_that_returns_keeps_the_return_value_convention() {
+    // The corpus and the round trip use a0-only mode; Auto picks it too when main returns.
+    assert_eq!(LiftOptions::default().outputs, sim_engine::Outputs::ReturnValue);
+    let asm = c_to_asm("int main() { int a = 7; int b = 5; return a + b; }").unwrap();
+    let auto = lift_to_c(&asm, &LiftOptions::simulator()).unwrap();
+    assert_eq!(auto.c, lift_to_c(&asm, &LiftOptions::default()).unwrap().c);
+    assert!(!auto.c.contains("registers left set"), "{}", auto.c);
+    // A main label that never returns is a simulator program.
+    let r = lift_to_c("main:\naddi t0, zero, 4\necall\n", &LiftOptions::simulator()).unwrap();
+    assert!(r.c.contains("int t0 = 4;") && r.c.contains("/* registers left set: t0 */"), "{}", r.c);
+}

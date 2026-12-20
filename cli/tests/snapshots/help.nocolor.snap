@@ -31,5 +31,5 @@ Options
 Run 'riscvsim <command> --help' for a command's options.
 Exit codes
   0 ok · 1 a problem with the program or input · 2 usage error
-  130 stopped with Ctrl-C
+  3 translate kept part of the program as assembly · 130 stopped with Ctrl-C
 Docs: https://studyriscv.com/docs/

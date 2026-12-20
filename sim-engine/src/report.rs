@@ -175,7 +175,9 @@ pub fn translate(from: &str, to: &str, source: &str) -> Result<String, (usize, S
     };
     use crate::translate as tr;
     let mapped: Result<String, crate::TranslateError> = match (f, t) {
-        ("rv32", "c") => tr::asm_to_c(source),
+        ("rv32", "c") => {
+            return crate::lift_to_c(source, &crate::LiftOptions::simulator()).map(|r| r.c).map_err(|e| (e.line, e.message))
+        }
         ("rv64", "c") => tr::asm64_to_c(source),
         ("c", "rv32") => tr::c_to_asm(source),
         ("c", "rv64") => tr::c_to_asm64(source),
@@ -196,7 +198,7 @@ pub fn translate(from: &str, to: &str, source: &str) -> Result<String, (usize, S
             return Err((
                 0,
                 format!(
-                    "there is no translator from {a} to {b}: assembly can be lifted to C pseudocode \
+                    "there is no translator from {a} to {b}: assembly can be lifted to C \
                      (rv32 or rv64 to c) or converted between rv32 and rv64"
                 ),
             ))

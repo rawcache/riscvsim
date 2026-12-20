@@ -16,7 +16,7 @@
 //!   No pointers, structs, globals, or standard library. Outside the
 //!   subset it fails with an honest message, never a wrong answer.
 
-use crate::assembler::{assemble, AsmInstr, Op, Program};
+use crate::assembler::Op;
 use crate::assembler64::{assemble64, AsmInstr64, Op64, Program64};
 // Ordered maps: output never depends on hash iteration order.
 use std::collections::{BTreeMap as HashMap, BTreeSet as HashSet};
@@ -310,20 +310,6 @@ struct PseudoInstr {
     addr: u64,
 }
 
-impl From<&AsmInstr> for PseudoInstr {
-    fn from(instr: &AsmInstr) -> Self {
-        Self {
-            op: instr.op.into(),
-            rd: instr.rd,
-            rs1: instr.rs1,
-            rs2: instr.rs2,
-            imm: instr.imm as i64,
-            text: instr.text.clone(),
-            addr: instr.addr as u64,
-        }
-    }
-}
-
 impl From<&AsmInstr64> for PseudoInstr {
     fn from(instr: &AsmInstr64) -> Self {
         Self {
@@ -344,19 +330,6 @@ struct PseudoProgram {
     labels: Vec<(String, u64)>,
 }
 
-impl From<&Program> for PseudoProgram {
-    fn from(program: &Program) -> Self {
-        Self {
-            instrs: program.instrs.iter().map(PseudoInstr::from).collect(),
-            labels: program
-                .labels
-                .iter()
-                .map(|(name, addr)| (name.clone(), *addr as u64))
-                .collect(),
-        }
-    }
-}
-
 impl From<&Program64> for PseudoProgram {
     fn from(program: &Program64) -> Self {
         Self {
@@ -368,23 +341,7 @@ impl From<&Program64> for PseudoProgram {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PseudoXlen {
-    Rv32,
     Rv64,
-}
-
-pub fn asm_to_c(source: &str) -> Result<String, TranslateError> {
-    let program = assemble(source).map_err(|errs| {
-        let e = &errs[0];
-        TranslateError::new(e.line, format!("assembly error: {}", e.message))
-    })?;
-    if program.instrs.is_empty() {
-        return Err(TranslateError::new(
-            0,
-            "nothing to translate: no instructions",
-        ));
-    }
-    let pseudo = PseudoProgram::from(&program);
-    Ok(Decompiler::new(&pseudo, PseudoXlen::Rv32).run())
 }
 
 /// Translate RV64IM assembly into educational, non-compilable C pseudocode.
@@ -464,11 +421,6 @@ impl<'a> Decompiler<'a> {
             .unwrap_or(0)
             .min(44);
         let mut text = String::from(match self.xlen {
-            PseudoXlen::Rv32 => {
-                "// C view of the assembly — registers become int variables.\n\
-                 // This is educational pseudocode, not compilable C.\n\n\
-                 int main() {\n"
-            }
             PseudoXlen::Rv64 => {
                 "// C view of RV64 assembly: registers become int64_t variables.\n\
                  // This is educational pseudocode, not compilable C.\n\n\
@@ -8312,6 +8264,7 @@ fn expression_scalar_type(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assembler::assemble;
     use crate::pipeline::Pipeline;
     use crate::{assemble64, Pipeline64};
 
@@ -10059,85 +10012,6 @@ mod tests {
         assert!(err.message.contains("bit-fields ('x' has a : width)"), "message: {}", err.message);
     }
 
-    // -- asm → C ------------------------------------------------------------
-
-    fn assert_rv32_golden(source: &str, expected: &str) {
-        assert_eq!(asm_to_c(source).unwrap(), expected);
-    }
-
-    #[test]
-    fn asm_rv32_arithmetic_output_is_byte_identical() {
-        assert_rv32_golden(
-            "addi x1, x0, 5\naddi x2, x1, 3\nsub x3, x2, x1\nmul x4, x3, x2\necall\n",
-            r#"// C view of the assembly — registers become int variables.
-// This is educational pseudocode, not compilable C.
-
-int main() {
-    int ra = 5;                           // addi x1, x0, 5
-    sp = ra + 3;                          // addi x2, x1, 3
-    gp = sp - ra;                         // sub x3, x2, x1
-    tp = gp * sp;                         // mul x4, x3, x2
-    return a0;  /* ecall: end program */  // ecall
-}
-"#,
-        );
-    }
-
-    #[test]
-    fn asm_rv32_structured_output_is_byte_identical() {
-        assert_rv32_golden(
-            "addi x1, x0, 3\naddi x2, x0, 0\nloop:\naddi x2, x2, 1\naddi x1, x1, -1\nbne x1, x0, loop\naddi x3, x0, 99\n",
-            r#"// C view of the assembly — registers become int variables.
-// This is educational pseudocode, not compilable C.
-
-int main() {
-    int ra = 3;         // addi x1, x0, 3
-    int sp = 0;         // addi x2, x0, 0
-    do {  // loop:
-        sp += 1;        // addi x2, x2, 1
-        ra -= 1;        // addi x1, x1, -1
-    } while (ra != 0);  // bne x1, x0, loop
-    int gp = 99;        // addi x3, x0, 99
-}
-"#,
-        );
-    }
-
-    #[test]
-    fn asm_rv32_memory_output_is_byte_identical() {
-        assert_rv32_golden(
-            ".data\nvalues: .word 12, 7\n.text\nla t0, values\nlw t1, 4(t0)\nsw t1, 0(t0)\necall\n",
-            r#"// C view of the assembly — registers become int variables.
-// This is educational pseudocode, not compilable C.
-
-int main() {
-    t0 = values;                          // la t0, values
-    t1 = values[1];                       // lw t1, 4(t0)
-    values[0] = t1;                       // sw t1, 0(t0)
-    return a0;  /* ecall: end program */  // ecall
-}
-"#,
-        );
-    }
-
-    #[test]
-    fn asm_rv32_call_output_is_byte_identical() {
-        assert_rv32_golden(
-            "li a0, 7\ncall twice\necall\ntwice:\nadd a0, a0, a0\nret\n",
-            r#"// C view of the assembly — registers become int variables.
-// This is educational pseudocode, not compilable C.
-
-int main() {
-    int a0 = 7;                               // li a0, 7
-    twice();  /* args in a0..a7, result in a0 */  // call twice
-    return a0;  /* ecall: end program */      // ecall
-    a0 = a0 + a0;                             // add a0, a0, a0
-    return;  /* back to caller */             // ret
-}
-"#,
-        );
-    }
-
     // -- RV64 -> illustrative C -------------------------------------------
 
     #[test]
@@ -10255,54 +10129,6 @@ int main() {
         );
     }
 
-    #[test]
-    fn asm_add_forward_sample() {
-        let c = asm_to_c("addi x1, x0, 5\naddi x2, x1, 3\nadd  x3, x2, x1\n").unwrap();
-        assert!(c.contains("int ra = 5;"), "{c}");
-        assert!(c.contains("sp = ra + 3;"), "{c}");
-        assert!(c.contains("gp = sp + ra;"), "{c}");
-    }
-
-    #[test]
-    fn asm_branch_loop_becomes_do_while() {
-        let c = asm_to_c(
-            "addi x1, x0, 3\naddi x2, x0, 0\nloop:\naddi x2, x2, 1\naddi x1, x1, -1\nbne  x1, x0, loop\naddi x3, x0, 99\n",
-        )
-        .unwrap();
-        assert!(c.contains("do {"), "{c}");
-        assert!(c.contains("} while (ra != 0);"), "{c}");
-        assert!(c.contains("int gp = 99;"), "{c}");
-    }
-
-    #[test]
-    fn asm_array_sum_sample() {
-        let c = asm_to_c(
-            ".data\nreadings: .word 12, 7, 31, 4\n.text\nla   t0, readings\naddi t1, x0, 4\naddi t2, x0, 0\nloop:\nlw   t3, 0(t0)\nadd  t2, t2, t3\naddi t0, t0, 4\naddi t1, t1, -1\nbne  t1, x0, loop\nmv   a0, t2\necall\n",
-        )
-        .unwrap();
-        assert!(c.contains("t0 = readings;"), "{c}");
-        assert!(c.contains("do {"), "{c}");
-        // inside the loop t0 is a moving pointer, so the honest reading is *t0
-        assert!(c.contains("t3 = *t0;"), "{c}");
-        assert!(c.contains("} while (t1 != 0);"), "{c}");
-        assert!(c.contains("return a0;"), "{c}");
-    }
-
-    #[test]
-    fn asm_forward_branch_becomes_if() {
-        // beq x1, x0, skip  jumps over the add when x1 == 0
-        let c =
-            asm_to_c("addi x1, x0, 1\nbeq x1, x0, skip\naddi x2, x0, 7\nskip:\naddi x3, x0, 9\n")
-                .unwrap();
-        assert!(c.contains("if (ra != 0) {"), "{c}");
-    }
-
-    #[test]
-    fn asm_errors_propagate() {
-        let err = asm_to_c("not_an_instruction x1, x2\n").unwrap_err();
-        assert!(err.message.contains("assembly error"), "{}", err.message);
-    }
-
     // -- round trip: C -> asm -> C stays truthful ---------------------------
 
     #[test]
@@ -10311,7 +10137,7 @@ int main() {
             "int main() { int a = 48; int b = 18; while (b != 0) { int t = b; b = a % b; a = t; } return a; }",
         )
         .unwrap();
-        // the generated asm also survives the decompiler without panicking
-        let _ = asm_to_c(&asm).unwrap();
+        // the generated asm also survives the lifter without panicking
+        let _ = crate::lift_to_c(&asm, &crate::LiftOptions::default()).unwrap();
     }
 }

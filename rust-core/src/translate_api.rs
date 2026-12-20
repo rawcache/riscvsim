@@ -37,23 +37,57 @@ fn conversion_to_js(result: Result<String, sim_engine::XlenConvertError>) -> JsV
     }
 }
 
-/// RISC-V assembly -> educational C pseudocode.
+#[derive(Serialize)]
+struct LiftWarningJs {
+    asm_line: u32,
+    message: String,
+}
+
+#[derive(Serialize)]
+struct LineMapJs {
+    c_line: u32,
+    asm_lines: Vec<u32>,
+}
+
+/// Result of [`lift_asm_to_c`]: the lifter's shape (c, complete, warnings,
+/// line_map) plus ok/line/message for assembly errors.
+#[derive(Serialize)]
+struct LiftResultJs {
+    ok: bool,
+    c: String,
+    /// True when every function became C (nothing kept as commented assembly).
+    complete: bool,
+    warnings: Vec<LiftWarningJs>,
+    line_map: Vec<LineMapJs>,
+    /// 1-based assembly line the error points at when !ok (0 = no anchor).
+    line: usize,
+    message: Option<String>,
+}
+
+/// RV32IM assembly -> C that compiles back to the same program (sim_engine::lift_to_c).
 #[wasm_bindgen]
-pub fn translate_asm_to_c(source: &str) -> JsValue {
-    match sim_engine::asm_to_c(source) {
-        Ok(output) => to_js(&TranslationResult {
+pub fn lift_asm_to_c(source: &str) -> JsValue {
+    let result = match sim_engine::lift_to_c(source, &sim_engine::LiftOptions::simulator()) {
+        Ok(r) => LiftResultJs {
             ok: true,
-            output: Some(output),
+            c: r.c,
+            complete: r.complete,
+            warnings: r.warnings.into_iter().map(|w| LiftWarningJs { asm_line: w.asm_line, message: w.message }).collect(),
+            line_map: r.line_map.into_iter().map(|m| LineMapJs { c_line: m.c_line, asm_lines: m.asm_lines }).collect(),
             line: 0,
             message: None,
-        }),
-        Err(e) => to_js(&TranslationResult {
+        },
+        Err(e) => LiftResultJs {
             ok: false,
-            output: None,
+            c: String::new(),
+            complete: false,
+            warnings: Vec::new(),
+            line_map: Vec::new(),
             line: e.line,
             message: Some(e.message),
-        }),
-    }
+        },
+    };
+    serde_wasm_bindgen::to_value(&result).unwrap_or(JsValue::NULL)
 }
 
 /// RV64IM assembly -> educational 64-bit C pseudocode.

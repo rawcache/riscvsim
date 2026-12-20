@@ -74,6 +74,10 @@ fn ok_asm64(s: &str) -> Result<String, String> {
         .map_err(|e| e.first().map(|e| e.message.clone()).unwrap_or_default())
 }
 
+fn lift_c(s: &str) -> Result<String, String> {
+    sim_engine::lift_to_c(s, &sim_engine::LiftOptions::default()).map(|r| r.c).map_err(|e| e.message)
+}
+
 macro_rules! tr {
     ($f:path) => {{
         fn wrapped(s: &str) -> Result<String, String> {
@@ -89,7 +93,7 @@ pub fn entry_points() -> Vec<(&'static str, Lang, TextFn)> {
     vec![
         ("assemble", Lang::Asm32, ok_asm32 as TextFn),
         ("assemble64", Lang::Asm64, ok_asm64 as TextFn),
-        ("asm_to_c", Lang::Asm32, tr!(asm_to_c)),
+        ("lift_to_c", Lang::Asm32, lift_c as TextFn),
         ("asm64_to_c", Lang::Asm64, tr!(asm64_to_c)),
         ("c_to_asm", Lang::C, tr!(c_to_asm)),
         ("c_to_asm64", Lang::C, tr!(c_to_asm64)),

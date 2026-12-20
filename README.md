@@ -111,7 +111,7 @@ riscvsim run sum.s --expect t2=30
 | `run --expect` | Check final registers after the run (`--expect a0=55`); exit 0 if all match, 1 if not |
 | `demo` | Six short lessons on the pipeline, cycle by cycle (`--list` shows them) |
 | `tui` | The interactive simulator in your terminal: step, rewind and watch the pipeline |
-| `translate` | Translate a documented subset of C, C++ and Rust to RV32 or RV64 assembly, and lift assembly to C pseudocode |
+| `translate` | Translate a documented subset of C, C++ and Rust to RV32 or RV64 assembly, and lift RV32 assembly back to C |
 | `serve` | The browser simulator on this computer, with no account needed |
 | `mcp` | An MCP server that lets an AI agent assemble, run and check programs |
 | `doctor` | Check the install, copies on PATH and updates |
@@ -119,6 +119,32 @@ riscvsim run sum.s --expect t2=30
 | *(none)* | `riscvsim` on its own opens the interactive session |
 
 Every command has `--help` with examples. Use `--xlen=64` with `run`, `tui` or `serve` for 64-bit registers. Colors turn off with `NO_COLOR=1`, `--no-color` or when output is piped.
+
+### Assembly to C
+
+`riscvsim translate --from rv32 --to c prog.s` lifts RV32 assembly to C that
+the C translator compiles back to a program with the same result. The C goes
+to stdout. A function it cannot express (a computed jump, say) is kept whole
+as commented assembly, each warning goes to stderr with its line, and the
+exit code is 3 instead of 0.
+
+```sh
+riscvsim translate --from c --to rv32 add.c -o add.s
+riscvsim translate --from rv32 --to c add.s
+```
+
+```c
+int main() {
+    int a = 7;
+    int b = 5;
+    return a + b;
+}
+```
+
+A program with no `main` that returns (the simulator's style, ending in `ecall`
+or running off its end) keeps every register it writes as a local of the same
+name, such as `int t0 = 5;`, and ends with a comment listing the registers it
+leaves set. RV64 assembly (`--from rv64 --to c`) still gives annotated pseudocode.
 
 ## Use with AI agents
 

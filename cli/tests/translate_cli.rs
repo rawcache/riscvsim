@@ -69,3 +69,41 @@ fn run_json_matches_the_shared_engine_report_and_honours_the_limit() {
     let _ = std::fs::remove_file(s);
     let _ = std::fs::remove_file(bad);
 }
+
+#[test]
+fn translate_rv32_to_c_lifts_compilable_c_and_exits_3_when_partial() {
+    // Straight-line arithmetic: lifted completely, exit 0, no warnings.
+    let s = temp("lift-arith.s", "addi t0, zero, 7\naddi t1, zero, 5\nadd a0, t0, t1\necall\n");
+    let o = riscvsim(&["translate", "--from", "rv32", "--to", "c", s.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(out.starts_with("int main() {") && out.contains("return"), "{out}");
+    // No main that returns: every register is a result, named after itself, as in the simulator.
+    for line in ["int t0 = 7;", "int t1 = 5;", "int a0 = t0 + t1;", "/* registers left set: t0, t1, a0 */", "return a0;"] {
+        assert!(out.lines().any(|l| l.trim() == line), "missing {line:?}\n{out}");
+    }
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("warning"));
+    // The C compiles back with the project's own translator.
+    let c = temp("lift-arith.c", &String::from_utf8_lossy(&o.stdout));
+    let back = riscvsim(&["translate", "--from", "c", "--to", "rv32", c.to_str().unwrap()]);
+    assert!(back.status.success(), "{}", String::from_utf8_lossy(&back.stderr));
+
+    // A computed jump cannot be lifted: C on stdout (the function kept as
+    // commented assembly), a warning naming the line on stderr, exit 3.
+    let s2 = temp("lift-jump.s", "la t0, done\njr t0\naddi a0, zero, 1\ndone:\necall\n");
+    let o = riscvsim(&["translate", "--from", "rv32", "--to", "c", s2.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(3), "partial lifts exit 3");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("warning:"), "{err}");
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("warning"), "warnings go to stderr only");
+    assert!(String::from_utf8_lossy(&o.stdout).contains("jr t0"), "the kept assembly is in the C as a comment");
+
+    // Assembly errors still exit 1 and point at the line.
+    let bad = temp("lift-bad.s", "addi t0, zero, 1\nfrobnicate t0\n");
+    let o = riscvsim(&["translate", "--from", "rv32", "--to", "c", bad.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains(":2:"), "{}", String::from_utf8_lossy(&o.stderr));
+    for p in [s, c, s2, bad] {
+        let _ = std::fs::remove_file(p);
+    }
+}
