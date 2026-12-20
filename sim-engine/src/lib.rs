@@ -9,6 +9,7 @@ mod asm_source;
 pub mod assembler64;
 pub mod encoding;
 pub mod limits;
+pub mod lift;
 pub mod pipeline;
 pub mod pipeline64;
 pub mod report;
@@ -33,6 +34,7 @@ pub const BTB_ENTRIES: usize = 16;
 
 pub use assembler::{assemble, AsmError, AsmInstr, Program};
 pub use assembler64::{assemble64, AsmError64, AsmInstr64, Op64, Program64};
+pub use lift::{lift_to_c, LiftError, LiftOptions, LiftResult, LiftWarning, LineMap};
 pub use pipeline::{Pipeline, Snapshot};
 pub use pipeline64::{Pipeline64, Snapshot as Snapshot64};
 pub use translate::{
