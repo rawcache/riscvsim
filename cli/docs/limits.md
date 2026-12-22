@@ -9,11 +9,10 @@ See also: [architecture](architecture.md) · [testing](testing.md) ·
 
 ## Instruction set
 
-- **RV32IM** (default) and **RV64IM** (`--xlen=64`): the
-  file's first line): the base integer instructions and M (multiply,
-  divide, remainder). RV64 adds `ld`, `sd`, `lwu` and the `*w` word forms.
+- **RV32IM** (default) and **RV64IM** (`--xlen=64`) support the base integer
+  instructions and M (multiply, divide and remainder). RV64 adds `ld`, `sd`, `lwu` and the `*w` word forms.
 - **Pseudo-instructions:** the common set (`li`, `la`, `mv`, `j`, `call`,
-  `ret`, branch aliases and more); the README lists them all.
+  `ret`, branch aliases and more).
 - **Not supported:** A, F, D, C and every other extension; CSR
   instructions; privileged instructions and modes; interrupts. Using one
   is an assembly error. `fence` and `fence.i` are accepted and do nothing.

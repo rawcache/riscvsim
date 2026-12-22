@@ -10,6 +10,22 @@ draft release, builds `riscvsim` for macOS (arm64, x86_64) and Linux
 checksum-verifying `install.sh`, then publishes the release. It fails
 instead of replacing an existing release or asset.
 
+## [0.3.1] - 2026-12-21
+
+### Fixed
+- RV32 and RV64 now retire older instructions before reporting a misaligned
+  jump. An older memory fault takes priority over a younger jump.
+- Stepping back restores the execution log even after a cycle limit or
+  when the log has evicted a line.
+- RV64 jumps to high addresses in WebAssembly no longer wrap into the program.
+- The local browser simulator loads its controls and styles offline, shows
+  the opened filename and restores the selected register width on reload.
+  Reset is available on narrow screens.
+
+### Tests
+- Added regression tests for both pipelines and smoke tests for the compiled
+  WebAssembly module and the CLI's embedded browser simulator.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

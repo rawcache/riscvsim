@@ -205,7 +205,9 @@ impl Program64 {
         if pc % 4 != 0 {
             return None;
         }
-        self.instrs.get(((pc - TEXT_BASE64) / 4) as usize)
+        // On wasm32, a large RV64 target must not alias a low instruction.
+        let index = usize::try_from(pc.checked_sub(TEXT_BASE64)? / 4).ok()?;
+        self.instrs.get(index)
     }
 }
 

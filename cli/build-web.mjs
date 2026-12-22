@@ -30,6 +30,31 @@ html = html
   .replace(/<link rel="icon"[^>]*>\n?/g, "")
   .replace(/<link rel="canonical"[^>]*>\n?/, "");
 
+// The localhost server only serves this document and the simulation API.
+// Drop the hosted navigation and account bootstrap. Embed the simulator
+// styles with system fonts. The local esbuild plugin already includes dock.css.
+html = html
+  .replace(/[ \t]*<script type="module">\s*import \{ initNav \}[\s\S]*?<\/script>/, "")
+  .replace(/<link rel="stylesheet" href="\/src\/styles\/([\w-]+)\.css" \/>/g, (_, name) => {
+    if (!["tokens", "workspace", "stage-fit", "glossary"].includes(name)) return "";
+    const css = readFileSync(resolve(repo, "frontend/src/styles", name + ".css"), "utf8")
+      .replace(/@font-face\s*\{[^}]*\}/g, "");
+    return `<style>\n${css}\n</style>`;
+  })
+  .replace("</head>", `<style>
+    body.is-remote .ws-frame { height: 100dvh; }
+    #site-nav:empty, .workspace-rail:empty, body.is-remote #editorHint { display: none; }
+    @media (max-width: 899px) {
+      body.is-remote .ws[data-has-lesson="false"] .ws__toolbar.ws-top { grid-template-columns: minmax(0, 1fr) auto; }
+      body.is-remote .ws-top__right { display: flex; }
+      body.is-remote .ws-top__right > :not(#btnResetTool) { display: none; }
+      body.is-remote #btnResetTool { width: 44px; height: 44px; }
+    }
+  </style></head>`);
+
+if (html.includes('"/src/')) throw new Error("Unbundled hosted dependency in local simulator");
+
+// A replacement function keeps literal $& sequences in bundled JavaScript.
 // Swap the module script for the inlined remote-mode bundle.
 const scriptTag = '<script type="module" src="../src/pipeline-sim.ts"></script>';
 if (!html.includes(scriptTag)) {
@@ -37,7 +62,7 @@ if (!html.includes(scriptTag)) {
 }
 html = html.replace(
   scriptTag,
-  `<script>window.__RISCVSIM_REMOTE__ = true;</script>\n<script type="module">${bundle}</script>`,
+  () => `<script>window.__RISCVSIM_REMOTE__ = true;</script>\n<script type="module">${bundle}</script>`,
 );
 
 const outFlag = process.argv.indexOf("--out");

@@ -346,11 +346,13 @@ struct Undo {
     btb: [BtbEntry; BTB_SIZE],
     halted: bool,
     halt: Option<HaltInfo>,
+    pending_trap: Option<HaltInfo>,
     stats: Stats,
     cycle: u64,
     reg_changes: Vec<(u8, u32)>,     // (reg, old value)
     mem_changes: Vec<(u32, Option<u8>)>, // (addr, old byte; None = was unset)
-    log_added: usize,
+    log_seq: u64,
+    log_evicted: Vec<LogLine>,
     last_view: CycleView,
     last_stages: Vec<StageView>,
 }
@@ -371,6 +373,7 @@ pub struct Pipeline {
     btb: [BtbEntry; BTB_SIZE],
     halted: bool,
     halt: Option<HaltInfo>,
+    pending_trap: Option<HaltInfo>,
     stats: Stats,
     cycle: u64,
     log: VecDeque<LogLine>,
@@ -394,6 +397,7 @@ impl Pipeline {
             btb: [BtbEntry::default(); BTB_SIZE],
             halted: false,
             halt: None,
+            pending_trap: None,
             stats: Stats::default(),
             cycle: 0,
             log: VecDeque::new(),
@@ -423,6 +427,7 @@ impl Pipeline {
         self.btb = [BtbEntry::default(); BTB_SIZE];
         self.halted = false;
         self.halt = None;
+        self.pending_trap = None;
         self.stats = Stats::default();
         self.cycle = 0;
         self.log.clear();
@@ -470,7 +475,7 @@ impl Pipeline {
         ["IF", "ID", "EX", "MEM", "WB"][i]
     }
 
-    fn push_log(&mut self, kind: &'static str, text: String, added: &mut usize) {
+    fn push_log(&mut self, kind: &'static str, text: String) -> Option<LogLine> {
         self.log.push_back(LogLine {
             seq: self.log_seq,
             cycle: self.cycle,
@@ -478,11 +483,10 @@ impl Pipeline {
             text,
         });
         self.log_seq += 1;
-        *added += 1;
-        while self.log.len() > LOG_CAP {
-            self.log.pop_front();
-            // popped lines can't be restored by step-back; acceptable for a
-            // 1000-line scrollback.
+        if self.log.len() > LOG_CAP {
+            self.log.pop_front()
+        } else {
+            None
         }
     }
 
@@ -662,11 +666,13 @@ impl Pipeline {
             btb: self.btb,
             halted: self.halted,
             halt: self.halt.clone(),
+            pending_trap: self.pending_trap.clone(),
             stats: self.stats,
             cycle: self.cycle,
             reg_changes: Vec::new(),
             mem_changes: Vec::new(),
-            log_added: 0,
+            log_seq: self.log_seq,
+            log_evicted: Vec::new(),
             last_view: std::mem::take(&mut self.last_view),
             last_stages: std::mem::take(&mut self.last_stages),
         };
@@ -678,7 +684,6 @@ impl Pipeline {
         let mut stages: Vec<StageView> = (0..5)
             .map(|i| StageView::empty(Self::stage_name(i)))
             .collect();
-        let mut log_added = 0usize;
 
         // ---------- WB: commit the register file, retire ----------
         match &old_mem_wb {
@@ -723,7 +728,7 @@ impl Pipeline {
                     delta = format!("  mem[0x{addr:08x}]: {} -> {}", before as i32, after as i32);
                 }
                 let text = format!("{}{}", instr.text, delta);
-                self.push_log("instr", text, &mut log_added);
+                undo.log_evicted.extend(self.push_log("instr", text));
 
                 // ecall/ebreak retire => program done
                 match wb.op {
@@ -763,7 +768,7 @@ impl Pipeline {
         }
 
         // ---------- MEM: data memory access ----------
-        let mut trap: Option<HaltInfo> = None;
+        let mut trap = self.pending_trap.take();
         let new_mem_wb: Slot<MemWb> = match &old_ex_mem {
             Slot::Inst(ex) => {
                 let instr = &self.program.instrs[ex.index];
@@ -865,7 +870,10 @@ impl Pipeline {
         // ---------- EX: ALU, forwarding, branch resolution ----------
         // flush_to = Some(correct pc) when EX detects a misprediction.
         let mut flush_to: Option<u32> = None;
-        let new_ex_mem: Slot<ExMem> = match &old_id_ex {
+        // Keep the EX stage visible on a faulting cycle, but a younger
+        // branch must not override the MEM error or train the predictor.
+        let older_fault = trap.is_some();
+        let mut new_ex_mem: Slot<ExMem> = match &old_id_ex {
             Slot::Inst(id) => {
                 let instr = &self.program.instrs[id.index];
                 stages[2] = StageView {
@@ -943,7 +951,7 @@ impl Pipeline {
                 // Branch / jump resolution (in EX — standard for the classic
                 // 5-stage datapath). Mispredict => flush IF and ID: 2-cycle
                 // penalty.
-                if id.op.is_branch() || id.op.is_jump() {
+                if !older_fault && (id.op.is_branch() || id.op.is_jump()) {
                     self.stats.branches += 1;
                     let (actual_taken, actual_target) = match id.op {
                         Op::Jal => (true, id.pc.wrapping_add(id.imm as u32)),
@@ -1013,7 +1021,7 @@ impl Pipeline {
                         flush_to = Some(correct_next);
                         self.stats.mispredictions += 1;
                     }
-                } else if id.predicted_taken {
+                } else if !older_fault && id.predicted_taken {
                     // BTB alias predicted "taken" for a non-branch (can only
                     // happen if program layout changed under us): recover.
                     flush_to = Some(id.pc.wrapping_add(4));
@@ -1255,8 +1263,20 @@ impl Pipeline {
             }
         }
 
+        // An EX fault must not retire the jump or discard an older MEM
+        // result. Let that result reach WB on the next cycle, with fetch
+        // and decode squashed. A faulting MEM instruction never reaches WB.
+        if trap.is_some() {
+            if !older_fault && new_mem_wb.inst().is_some() {
+                self.pending_trap = trap.take();
+            }
+            new_ex_mem = Slot::Empty;
+            new_id_ex = Slot::Empty;
+            new_if_id = Slot::Empty;
+        }
+
         // ---------- latch update ----------
-        self.mem_wb = new_mem_wb;
+        self.mem_wb = if older_fault { Slot::Empty } else { new_mem_wb };
         self.ex_mem = new_ex_mem;
         self.id_ex = new_id_ex;
         self.if_id = new_if_id;
@@ -1265,7 +1285,8 @@ impl Pipeline {
         // ---------- halt conditions ----------
         if let Some(t) = trap {
             self.halted = true;
-            self.push_log("error", format!("✗ {}", t.message), &mut log_added);
+            undo.log_evicted
+                .extend(self.push_log("error", format!("✗ {}", t.message)));
             self.halt = Some(t);
         } else if self.halted {
             // clean exit via ecall/ebreak (set in WB above)
@@ -1274,7 +1295,8 @@ impl Pipeline {
                 .as_ref()
                 .map(|h| h.message.clone())
                 .unwrap_or_default();
-            self.push_log("success", format!("✓ {msg}"), &mut log_added);
+            undo.log_evicted
+                .extend(self.push_log("success", format!("✓ {msg}")));
         } else if self.if_id.is_empty()
             && self.id_ex.is_empty()
             && self.ex_mem.is_empty()
@@ -1287,10 +1309,10 @@ impl Pipeline {
                 kind: "complete",
                 message: "program complete".to_string(),
             });
-            self.push_log("success", "✓ program complete".to_string(), &mut log_added);
+            undo.log_evicted
+                .extend(self.push_log("success", "✓ program complete".to_string()));
         }
 
-        undo.log_added = log_added;
         self.history.push_back(undo);
         while self.history.len() > HISTORY_CAP {
             self.history.pop_front();
@@ -1313,6 +1335,7 @@ impl Pipeline {
         self.btb = undo.btb;
         self.halted = undo.halted;
         self.halt = undo.halt;
+        self.pending_trap = undo.pending_trap;
         self.stats = undo.stats;
         self.cycle = undo.cycle;
         for (reg, old) in undo.reg_changes.into_iter().rev() {
@@ -1328,9 +1351,12 @@ impl Pipeline {
                 }
             }
         }
-        for _ in 0..undo.log_added {
+        while self.log_seq > undo.log_seq {
             self.log.pop_back();
-            self.log_seq = self.log_seq.saturating_sub(1);
+            self.log_seq -= 1;
+        }
+        for line in undo.log_evicted.into_iter().rev() {
+            self.log.push_front(line);
         }
         self.last_view = undo.last_view;
         self.last_stages = undo.last_stages;
@@ -1342,11 +1368,14 @@ impl Pipeline {
     pub fn run(&mut self, max_cycles: u64) -> bool {
         while !self.halted {
             if self.stats.cycles >= max_cycles {
-                let mut log_added = 0usize;
                 let msg = format!(
                     "step limit reached: execution stopped after {max_cycles} cycles (possible infinite loop)"
                 );
-                self.push_log("error", format!("✗ {msg}"), &mut log_added);
+                let evicted = self.push_log("error", format!("✗ {msg}"));
+                // The limit is a stop reason, not an extra simulated cycle.
+                if let Some(last) = self.history.back_mut() {
+                    last.log_evicted.extend(evicted);
+                }
                 self.halted = true;
                 self.halt = Some(HaltInfo {
                     kind: "error",

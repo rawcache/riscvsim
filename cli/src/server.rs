@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 const INDEX_HTML: &str = include_str!("../web/index.html");
 
 struct State {
+    file: String,
     source: String,
     sim: Sim,
 }
@@ -347,6 +348,7 @@ pub fn serve(
     let bound = bind(opts.port, DEFAULT_PORTS)?;
     let port = bound.port;
     let opening = opts.open;
+    let file = label.to_string();
     let label = if sim.xlen() == 64 { format!("{label} {} RV64", paint.dot()) } else { label.to_string() };
     for line in panel(&paint, &label, sim.instructions(), port, bound.moved_from, opening) {
         println!("{line}");
@@ -361,7 +363,7 @@ pub fn serve(
     // Poll so Ctrl-C is noticed promptly without a signal-unsafe exit.
     let _ = listener.set_nonblocking(true);
     let source = page_source(&source, sim.xlen());
-    let state = Arc::new(Mutex::new(State { source, sim }));
+    let state = Arc::new(Mutex::new(State { file, source, sim }));
     let paint = Arc::new(paint);
     let verbose = opts.verbose;
 
@@ -476,6 +478,7 @@ fn route(
                 OK,
                 JSON,
                 serde_json::json!({
+                    "file": guard.file,
                     "source": guard.source,
                     "listing": guard.sim.listing_json(),
                     "xlen": guard.sim.xlen(),

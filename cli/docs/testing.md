@@ -61,10 +61,34 @@ plain text.
 - **Heavier runs.** `RISCVSIM_STRESS=1` raises the iteration counts of the
   randomized tests.
 
+## Check the compiled applications
+
+Run these optional checks from the repository root. The first one uses
+the release profile and a larger set of generated programs.
+
+```sh
+RISCVSIM_STRESS=1 cargo test --locked --release --manifest-path sim-engine/Cargo.toml
+```
+
+With Node.js, Playwright and its Chromium browser installed, exercise
+the embedded page at desktop and phone widths. The test launches a
+temporary local server for each case and checks Step, Back, Run and Reset.
+
+```sh
+cargo build --locked --release --manifest-path cli/Cargo.toml
+node cli/tests/browser_smoke.cjs
+```
+
+With Node.js and wasm-pack installed, check the compiled wasm32 module.
+This catches address truncation that a native 64-bit build can miss.
+
+```sh
+wasm-pack build rust-core --target nodejs --out-dir target/node
+node rust-core/tests/wasm_smoke.cjs rust-core/target/node/riscvsim_core.js
+```
+
 ## Known gaps
 
-- The browser UI in `cli/web/index.html` is generated, and no test loads it
-  in a browser.
 - The tui is tested through rendered snapshots and its state machine, not
   through a real terminal.
 - Prebuilt archives and `install.sh` are exercised only by the release

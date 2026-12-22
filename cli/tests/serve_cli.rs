@@ -231,6 +231,14 @@ fn embedded_page_is_served_when_present() {
         eprintln!("skipped: cli/web/index.html is not present in this checkout");
         return;
     };
+    assert!(
+        !expected.contains(r#""/src/"#),
+        "local page requires hosted files"
+    );
+    assert!(
+        !expected.contains("../src/pipeline-sim.ts"),
+        "script tag leaked into the bundle"
+    );
     assert!(expected.len() > 1000, "the embedded page looks empty");
     assert!(expected.contains("<html"), "not an HTML page");
     let mut server = start(&[]);
@@ -290,6 +298,7 @@ fn rv32_session_stays_rv32() {
 #[test]
 fn xlen_64_opens_in_the_page_as_rv64() {
     let (session, snap, panel) = serve_session("rv64", RV64_PROGRAM, &["--xlen=64"]);
+    assert_eq!(session["file"], "rv64.s");
     assert!(panel.contains("rv64.s · RV64 · 3 instructions"), "{panel}");
     assert_eq!(session["xlen"], 64);
     let source = session["source"].as_str().unwrap();

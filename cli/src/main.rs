@@ -1,12 +1,15 @@
 //! riscvsim — studyriscv's terminal simulator.
 //!
+//! ```text
 //!   riscvsim run <file.s> [--verbose] [--limit N] [--xlen=32|64] [--json]
 //!   riscvsim demo [n|name]
 //!   riscvsim tui [file.s] [--xlen=32|64] [--tour]
 //!   riscvsim translate --from LANG --to LANG <file> [-o out]
-//!   riscvsim serve [file.s] [--port N] [--no-open] [-v]
+//!   riscvsim serve [file.s] [--xlen=32|64] [--port N] [--no-open] [-v]
 //!   riscvsim mcp
 //!   riscvsim doctor
+//!   riscvsim completions bash|zsh|fish
+//! ```
 //!
 //! All commands run the exact same sim-engine pipeline the browser
 //! simulator uses. `tui` is the full interactive simulator inside the

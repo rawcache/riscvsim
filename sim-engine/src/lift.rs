@@ -13,8 +13,11 @@
 //! thing, or kept whole as a commented block of its original assembly with
 //! `complete = false` and a warning naming the line. Nothing in between.
 
+mod frame;
+
 use crate::assembler::{abi_name, assemble, AsmInstr, Op, Program};
-use std::cell::RefCell;
+use frame::{Access, Escape, Plan};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
@@ -115,6 +118,12 @@ struct Rcx {
     unsigned_use: RefCell<HashSet<String>>,
     /// `Outputs::Registers`: the registers the entry function's final ecall reads.
     observed: Option<Vec<u8>>,
+    /// Frame mode with a split frame: the declared objects (`None`: one `frame` array).
+    split: Option<Plan>,
+    /// Flat frame mode: frame addresses used as values, seen while rendering.
+    escapes: RefCell<Vec<Escape>>,
+    /// Split rendering met a frame address outside every object.
+    split_fail: Cell<bool>,
 }
 
 thread_local! {
@@ -167,6 +176,8 @@ enum E {
     Load(&'static str, Box<E>),
     /// Absolute data-segment address (from la / auipc+addi / li).
     Addr(u32),
+    /// Frame mode: address of byte k of the function's stack frame (0 = sp after the prologue).
+    Frame(i32),
 }
 
 fn prec(op: &str) -> u8 {
@@ -262,6 +273,19 @@ impl E {
         matches!(self, E::Load(..)) || self.kids().iter().any(|k| k.has_load())
     }
 
+    fn has_frame(&self) -> bool {
+        matches!(self, E::Frame(_)) || self.kids().iter().any(|k| k.has_frame())
+    }
+
+    /// A frame address used as a value here (one inside a load's address is that load's).
+    fn has_bare_frame(&self) -> bool {
+        match self {
+            E::Frame(_) => true,
+            E::Load(..) => false,
+            _ => self.kids().iter().any(|k| k.has_bare_frame()),
+        }
+    }
+
     fn has_poison(&self) -> bool {
         matches!(self, E::Poison) || self.kids().iter().any(|k| k.has_poison())
     }
@@ -315,12 +339,38 @@ impl E {
     }
 
     fn render(&self) -> String {
-        RCX.with(|c| self.render_prec(0, &c.borrow()))
+        RCX.with(|c| {
+            let c = c.borrow();
+            if c.split.is_none() {
+                collect_escapes(self, &c.escapes);
+            }
+            self.render_prec(0, &c)
+        })
     }
 
     fn render_prec(&self, min: u8, rcx: &Rcx) -> String {
         let paren = |p: u8, s: String| if p < min { format!("({s})") } else { s };
+        if let Some(plan) = &rcx.split {
+            match self {
+                E::Load(t, a) if a.has_frame() => {
+                    if let Some(parts) = frame_parts(a) {
+                        return split_load(t, &parts, plan, rcx);
+                    }
+                }
+                E::Frame(_) | E::Bin("+" | "-", ..) => {
+                    if let Some(parts) = frame_parts(self) {
+                        return split_value(&parts, plan, rcx).render_prec(min, rcx);
+                    }
+                }
+                _ => {}
+            }
+        }
         match self {
+            E::Frame(k) => match *k {
+                0 => "(int)frame".to_string(),
+                k if k < 0 => paren(9, format!("(int)frame - {}", -(k as i64))),
+                k => paren(9, format!("(int)frame + {k}")),
+            },
             E::Const(v) => {
                 if *v == i32::MIN {
                     "(-2147483647 - 1)".to_string()
@@ -400,6 +450,144 @@ impl E {
             }
         }
     }
+}
+
+// ───────────────────────── frame addresses ─────────────────────────
+
+/// An additive chain holding exactly one frame address: (the frame offset it was formed
+/// from, the total byte offset, every other term).
+fn frame_parts(e: &E) -> Option<(i32, i32, Vec<E>)> {
+    fn walk(e: &E, frames: &mut Vec<i32>, k: &mut i32, rest: &mut Vec<E>) -> bool {
+        match e {
+            E::Frame(f) => {
+                frames.push(*f);
+                *k = k.wrapping_add(*f);
+                true
+            }
+            E::Const(c) => {
+                *k = k.wrapping_add(*c);
+                true
+            }
+            E::Bin("+", a, b) => walk(a, frames, k, rest) && walk(b, frames, k, rest),
+            E::Bin("-", a, b) if matches!(**b, E::Const(_)) => {
+                if let E::Const(c) = **b {
+                    *k = k.wrapping_sub(c);
+                }
+                walk(a, frames, k, rest)
+            }
+            _ if !e.has_bare_frame() => {
+                rest.push(e.clone());
+                true
+            }
+            _ => false,
+        }
+    }
+    if !e.has_bare_frame() {
+        return None;
+    }
+    let (mut frames, mut k, mut rest) = (Vec::new(), 0i32, Vec::new());
+    (walk(e, &mut frames, &mut k, &mut rest) && frames.len() == 1).then(|| (frames[0], k, rest))
+}
+
+/// Flat frame mode: record every frame address used as a value (not as a load or store address).
+fn collect_escapes(e: &E, out: &RefCell<Vec<Escape>>) {
+    if !e.has_frame() {
+        return;
+    }
+    if let E::Load(_, a) = e {
+        match frame_parts(a) {
+            Some((_, _, rest)) => rest.iter().for_each(|t| collect_escapes(t, out)),
+            None => collect_escapes(a, out),
+        }
+        return;
+    }
+    match frame_parts(e) {
+        Some((f, k, rest)) => {
+            out.borrow_mut().push(Escape { f, k, dynamic: !rest.is_empty() });
+            rest.iter().for_each(|t| collect_escapes(t, out));
+        }
+        None => e.kids().into_iter().for_each(|kid| collect_escapes(kid, out)),
+    }
+}
+
+fn type_width(t: &str) -> i32 {
+    match t {
+        "int" => 4,
+        "short" | "unsigned short" => 2,
+        _ => 1,
+    }
+}
+
+/// `x << 2`, `x * 4` → x for 4-byte elements (any term for bytes).
+fn unscaled(d: &E, ew: i32) -> Option<E> {
+    if ew == 1 {
+        return Some(d.clone());
+    }
+    match d {
+        E::Bin("<<", x, s) if **s == E::Const(ew.trailing_zeros() as i32) => Some((**x).clone()),
+        E::Bin("*", x, c) | E::Bin("*", c, x) if **c == E::Const(ew) => Some((**x).clone()),
+        _ => None,
+    }
+}
+
+/// The element index of byte offset `rel` plus the scaled terms `rest` in array `o`.
+fn index_of(rel: i32, rest: &[E], o: &frame::Obj) -> Option<E> {
+    if !o.array || rel % o.ew != 0 {
+        return None;
+    }
+    let mut idx: Option<E> = None;
+    for d in rest {
+        let x = unscaled(d, o.ew)?;
+        idx = Some(match idx {
+            None => x,
+            Some(i) => E::bin("+", i, x),
+        });
+    }
+    let c = E::Const(rel / o.ew);
+    Some(match idx {
+        None => c,
+        Some(i) => E::bin("+", i, c),
+    })
+}
+
+/// Split frame: a frame address as a value (`(int)&a[2]`, `(int)&x`, `(int)buf + 3`).
+fn split_value(parts: &(i32, i32, Vec<E>), plan: &Plan, rcx: &Rcx) -> E {
+    let (f, k, rest) = parts;
+    let Some(o) = plan.pointing(frame::anchor(*f, *k)) else {
+        rcx.split_fail.set(true);
+        return E::Var(format!("(int)frame + {k}"));
+    };
+    let rel = k - o.start;
+    if rel != 0 || !rest.is_empty() {
+        if let Some(idx) = index_of(rel, rest, o) {
+            if !rest.is_empty() || (0..=o.len / o.ew).contains(&(rel / o.ew)) {
+                return E::Var(format!("(int)&{}[{}]", o.name, idx.render_prec(0, rcx)));
+            }
+        }
+    }
+    let mut e = E::bin("+", E::Var(o.base()), E::Const(rel));
+    for d in rest {
+        e = E::bin("+", e, d.clone());
+    }
+    e
+}
+
+/// Split frame: a load (or store target) of type `t` at a frame address.
+fn split_load(t: &str, parts: &(i32, i32, Vec<E>), plan: &Plan, rcx: &Rcx) -> String {
+    let (f, k, rest) = parts;
+    let o = if rest.is_empty() { plan.holding(*k, type_width(t)) } else { plan.pointing(frame::anchor(*f, *k)) };
+    if let Some(o) = o.filter(|o| o.same_type(t)) {
+        let rel = k - o.start;
+        if !o.array && rest.is_empty() && rel == 0 {
+            return o.name.clone();
+        }
+        if let Some(idx) = index_of(rel, rest, o) {
+            if !rest.is_empty() || (0..o.len / o.ew).contains(&(rel / o.ew)) {
+                return format!("{}[{}]", o.name, idx.render_prec(0, rcx));
+            }
+        }
+    }
+    format!("*({t} *)({})", split_value(parts, plan, rcx).render_prec(0, rcx))
 }
 
 // ───────────────────────── program analysis ─────────────────────────
@@ -670,6 +858,12 @@ struct Cx<'a> {
     bad_addr: Option<u32>,
     /// frame mode: size in bytes of the frame array
     frame: Option<i32>,
+    /// frame mode, split: the objects and the slots that are plain locals
+    plan: Option<Plan>,
+    /// frame mode: every load and store at a frame address (for `frame::plan`)
+    accs: Vec<Access>,
+    /// frame mode: comments on `addi rd, sp, k` by frame offset (`&s[0]`)
+    base_hints: HashMap<i32, String>,
     declared: HashSet<String>,
     seen: HashSet<String>,
     predeclare: BTreeSet<String>,
@@ -715,6 +909,29 @@ impl<'a> Cx<'a> {
             return fail(ins, format!("reads {} after it was clobbered", abi_name(r)));
         }
         Ok(e)
+    }
+
+    /// Split frame: the slot at sp offset `key` is a plain local.
+    fn is_free(&self, key: i32) -> bool {
+        self.plan.as_ref().is_some_and(|p| p.free.contains(&key.wrapping_add(self.frame.unwrap_or(0))))
+    }
+
+    /// The instruction's comment when it is one token (`x`, `a[0]`, `&s[0]`): the C translator's annotations.
+    fn hint(&self, ins: &AsmInstr) -> Option<String> {
+        let line = self.src.get(ins.line.wrapping_sub(1))?;
+        let mut words = line.split_once('#')?.1.split_whitespace();
+        let w = words.next()?;
+        words.next().is_none().then(|| w.to_string())
+    }
+
+    fn note_access(&mut self, addr: &E, ty: &'static str, load: bool, direct: bool, ins: &AsmInstr) {
+        if self.frame.is_none() {
+            return;
+        }
+        if let Some((f, k, rest)) = frame_parts(addr) {
+            let hint = self.hint(ins);
+            self.accs.push(Access { f, k, dynamic: !rest.is_empty(), width: type_width(ty), ty, load, direct, hint });
+        }
     }
 
     fn note(&mut self, line: u32) {
@@ -915,7 +1132,13 @@ impl<'a> Cx<'a> {
         let val: Option<E> = match ins.op {
             Lui => Some(E::Const((ins.imm as u32).wrapping_shl(12) as i32)),
             Auipc => Some(E::Addr(ins.addr.wrapping_add((ins.imm as u32) << 12))),
-            Addi if ins.rs1 == 2 && self.frame.is_some() => Some(Self::frame_addr(self.sp.wrapping_add(ins.imm), self.frame.unwrap())),
+            Addi if ins.rs1 == 2 && self.frame.is_some() => {
+                let key = self.sp.wrapping_add(ins.imm);
+                if let Some(h) = self.hint(ins) {
+                    self.base_hints.insert(key.wrapping_add(self.frame.unwrap()), h);
+                }
+                Some(Self::frame_addr(key, self.frame.unwrap()))
+            }
             Addi if ins.rs1 == 2 => return fail(ins, "takes the address of a stack slot"),
             Addi => Some(E::bin("+", self.read(ins.rs1, ins)?, imm)),
             Xori => Some(E::bin("^", self.read(ins.rs1, ins)?, imm)),
@@ -961,7 +1184,7 @@ impl<'a> Cx<'a> {
             Mulh | Mulhsu | Mulhu => return fail(ins, "high-half multiply has no C equivalent in the subset"),
             Lb | Lh | Lw | Lbu | Lhu => {
                 let frame_key = self.sp.wrapping_add(ins.imm);
-                if ins.rs1 == 2 && self.frame.is_some() && !(ins.op == Lw && self.save_slots.contains_key(&frame_key)) {
+                if ins.rs1 == 2 && self.frame.is_some() && !(ins.op == Lw && self.save_slots.contains_key(&frame_key)) && !self.is_free(frame_key) {
                     let ty = match ins.op {
                         Lb => "signed char",
                         Lh => "short",
@@ -969,7 +1192,9 @@ impl<'a> Cx<'a> {
                         Lbu => "unsigned char",
                         _ => "unsigned short",
                     };
-                    Some(E::Load(ty, Box::new(Self::frame_addr(frame_key, self.frame.unwrap()))))
+                    let addr = Self::frame_addr(frame_key, self.frame.unwrap());
+                    self.note_access(&addr, ty, true, true, ins);
+                    Some(E::Load(ty, Box::new(addr)))
                 } else if ins.rs1 == 2 {
                     if ins.op != Lw {
                         return fail(ins, "partial-width access to a stack slot");
@@ -1005,6 +1230,7 @@ impl<'a> Cx<'a> {
                         _ => "unsigned short",
                     };
                     let addr = self.address(ins, imm)?;
+                    self.note_access(&addr, ty, true, false, ins);
                     Some(E::Load(ty, Box::new(addr)))
                 }
             }
@@ -1025,7 +1251,7 @@ impl<'a> Cx<'a> {
                         self.save_slots.insert(key, r);
                         return Ok(());
                     }
-                    if let Some(n) = self.frame {
+                    if let Some(n) = self.frame.filter(|_| !self.is_free(key)) {
                         if self.save_slots.contains_key(&key) {
                             return fail(ins, "overwrites a register save slot");
                         }
@@ -1039,8 +1265,8 @@ impl<'a> Cx<'a> {
                             Sh => "short",
                             _ => "int",
                         };
-                        let lhs = E::Load(ty, Box::new(addr)).render();
-                        self.emit(depth, format!("{lhs} = {};", v.render()), &[]);
+                        self.note_access(&addr, ty, false, true, ins);
+                        self.emit_store(depth, ty, addr, &v);
                         return Ok(());
                     }
                     if self.save_slots.contains_key(&key) {
@@ -1076,8 +1302,8 @@ impl<'a> Cx<'a> {
                 self.check(&v, ins)?;
                 self.drop_dead(b, i);
                 self.spill_readers(depth, &|e: &E| e.has_load());
-                let lhs = E::Load(ty, Box::new(addr)).render();
-                self.emit(depth, format!("{lhs} = {};", v.render()), &[]);
+                self.note_access(&addr, ty, false, false, ins);
+                self.emit_store(depth, ty, addr, &v);
                 return Ok(());
             }
             Jal if rd == 1 => {
@@ -1177,9 +1403,21 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// Frame mode: the whole stack frame is one local array; sp offset `key` is a byte offset into it.
+    /// Frame mode: sp offset `key` (relative to entry) is byte `key + n` of the frame.
     fn frame_addr(key: i32, n: i32) -> E {
-        E::bin("+", E::Var("(int)frame".into()), E::Const(key + n))
+        E::Frame(key + n)
+    }
+
+    /// `*p = v;`, or `*p op= x;` when v is `*p op x` (same place, same type).
+    fn emit_store(&mut self, depth: usize, ty: &'static str, addr: E, v: &E) {
+        let lhs = E::Load(ty, Box::new(addr)).render();
+        if let E::Bin(op, a, rhs) = v {
+            if matches!(*op, "+" | "-" | "*" | "&" | "|" | "^" | "<<") && matches!(&**a, E::Load(t, _) if type_width(t) == type_width(ty)) && a.render() == lhs {
+                self.emit(depth, format!("{lhs} {op}= {};", rhs.render()), &[]);
+                return;
+            }
+        }
+        self.emit(depth, format!("{lhs} = {};", v.render()), &[]);
     }
 
     fn local_of(&self, r: u8) -> String {
@@ -1562,22 +1800,63 @@ fn lift_function(
             c.unsigned_use.borrow_mut().clear();
         })
     };
-    reset(HashSet::new());
-    let (first, params) = lift_function_once(prog, src, f, sums, names, reserved)?;
+    let set_split = |plan: Option<Plan>| {
+        RCX.with(|c| {
+            let mut c = c.borrow_mut();
+            c.split = plan;
+            c.escapes.borrow_mut().clear();
+            c.split_fail.set(false);
+        })
+    };
     // Locals only ever used as unsigned operands get the unsigned type (and lose their casts).
-    let unsigned: HashSet<String> = RCX.with(|c| {
-        let c = c.borrow();
-        let s = c.signed_use.borrow();
-        let u = c.unsigned_use.borrow();
-        u.iter().filter(|v| !s.contains(*v) && !params.contains(*v)).cloned().collect()
-    });
-    if unsigned.is_empty() {
-        return Ok(first);
-    }
-    reset(unsigned);
-    let result = lift_function_once(prog, src, f, sums, names, reserved).map(|r| r.0);
+    let unsigned_of = |params: &HashSet<String>| -> HashSet<String> {
+        RCX.with(|c| {
+            let c = c.borrow();
+            let s = c.signed_use.borrow();
+            let u = c.unsigned_use.borrow();
+            u.iter().filter(|v| !s.contains(*v) && !params.contains(*v)).cloned().collect()
+        })
+    };
     reset(HashSet::new());
+    set_split(None);
+    let mut pass = lift_function_once(prog, src, f, sums, names, reserved, None)?;
+    // Frame mode: try the frame split into separate locals; keep the frame array when it fails.
+    let mut layout: Option<Plan> = None;
+    if let Some(plan) = pass.plan.take() {
+        reset(HashSet::new());
+        set_split(Some(plan.clone()));
+        match lift_function_once(prog, src, f, sums, names, reserved, Some(&plan)) {
+            Ok(p) if !RCX.with(|c| c.borrow().split_fail.get()) => {
+                pass = p;
+                layout = Some(plan);
+            }
+            _ => {
+                reset(HashSet::new());
+                set_split(None);
+                pass = lift_function_once(prog, src, f, sums, names, reserved, None)?;
+            }
+        }
+    }
+    let unsigned = unsigned_of(&pass.params);
+    let result = if unsigned.is_empty() {
+        Ok(pass.lines)
+    } else {
+        reset(unsigned);
+        set_split(layout.clone());
+        lift_function_once(prog, src, f, sums, names, reserved, layout.as_ref()).map(|r| r.lines)
+    };
+    reset(HashSet::new());
+    set_split(None);
     result
+}
+
+/// One lift of a function; `plan` is the frame split (frame mode only).
+struct Pass {
+    lines: Vec<Line>,
+    /// parameter names (typed int whatever their uses)
+    params: HashSet<String>,
+    /// frame mode without a split: the split to try next, when one fits
+    plan: Option<Plan>,
 }
 
 fn lift_function_once(
@@ -1587,7 +1866,8 @@ fn lift_function_once(
     sums: &HashMap<usize, Summary>,
     names: &HashMap<usize, String>,
     reserved: &HashSet<String>,
-) -> Result<(Vec<Line>, HashSet<String>), Fail> {
+    plan: Option<&Plan>,
+) -> Result<Pass, Fail> {
     if let Some(p) = &f.problem {
         return Err(Fail { line: p.line, message: p.message.clone() });
     }
@@ -1642,6 +1922,10 @@ fn lift_function_once(
     for r in 0..32u8 {
         used_names.insert(abi_name(r).to_string());
     }
+    let base_names = used_names.clone();
+    if let Some(p) = plan {
+        used_names.extend(p.objs.iter().map(|o| o.name.clone()));
+    }
     // Frame mode when the function takes a stack address, reads sp as a value or accesses a
     // stack slot at a partial width: every stack access then goes through one local array.
     let needs_frame = f.body.iter().any(|&i| {
@@ -1690,6 +1974,9 @@ fn lift_function_once(
         last_line: 0,
         bad_addr: None,
         frame,
+        plan: plan.cloned(),
+        accs: Vec::new(),
+        base_hints: HashMap::new(),
         declared: params.iter().cloned().collect(),
         seen: HashSet::new(),
         predeclare: BTreeSet::new(),
@@ -1732,8 +2019,14 @@ fn lift_function_once(
         .map(|&r| format!("int {}", cx.param_rename.get(&r).cloned().unwrap_or_else(|| abi_name(r).to_string())))
         .collect();
     let mut out = vec![Line { depth: 0, text: format!("{ret_ty} {}({}) {{", f.name, param_list.join(", ")), asm: vec![first_line] }];
-    if let Some(n) = frame {
-        out.push(Line { depth: 1, text: format!("int frame[{}];", n / 4), asm: vec![first_line] });
+    match (frame, plan) {
+        (Some(_), Some(p)) => {
+            for o in &p.objs {
+                out.push(Line { depth: 1, text: o.decl(), asm: vec![first_line] });
+            }
+        }
+        (Some(n), None) => out.push(Line { depth: 1, text: format!("int frame[{}];", n / 4), asm: vec![first_line] }),
+        _ => {}
     }
     let mut decl: BTreeSet<String> = cx.predeclare.clone();
     decl.extend(cx.reg_locals.iter().cloned());
@@ -1764,7 +2057,15 @@ fn lift_function_once(
     out.push(Line { depth: 0, text: "}".into(), asm: vec![last_line] });
     let mut pnames: HashSet<String> = params.iter().cloned().collect();
     pnames.extend(cx.param_rename.values().cloned());
-    Ok((out, pnames))
+    let next = match (frame, plan) {
+        (Some(n), None) => {
+            let escapes = RCX.with(|c| c.borrow().escapes.borrow().clone());
+            let saves: BTreeSet<i32> = cx.save_slots.keys().map(|k| k + n).collect();
+            frame::plan(&cx.accs, &escapes, &cx.base_hints, &saves, n, params.len(), &base_names)
+        }
+        _ => None,
+    };
+    Ok(Pass { lines: out, params: pnames, plan: next })
 }
 
 fn mentions(text: &str, name: &str) -> bool {

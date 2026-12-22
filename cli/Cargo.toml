@@ -1,8 +1,8 @@
 [package]
 name = "riscvsim"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
-description = "studyriscv terminal simulator: run RV32IM and RV64IM programs with a full 5-stage pipeline, or serve an RV32IM session to the browser UI"
+description = "studyriscv terminal simulator: run RV32IM and RV64IM programs with a full 5-stage pipeline, or serve either mode in a local browser"
 
 [[bin]]
 name = "riscvsim"
