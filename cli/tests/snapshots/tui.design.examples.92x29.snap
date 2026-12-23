@@ -1,0 +1,29 @@
+            add-forward.s                                                     cycle 5 of 7
+            RISC-V, 3 instructions                                ━━━━━━━━━━━━━━━━━━━━━━━━
+            line 4
+
+
+
+ ╭─ Choose an example ────────────────────────────────────────────────────────────────────╮
+ │                                                                                        │
+ │  Programs open in  C   C++   Rust   RISC-V                                             │
+ │                                                                                        │
+ │  How the processor works                                                               │
+ │    Add and pass it on          one result feeds the next                               │
+ │    Wait for memory             why a load can cost a cycle                             │
+ │    Guess a branch              what happens at the end of a loop                       │
+ │    Add up a list               a loop that reads memory                                │
+ │                                                                                        │
+ │  Programs                                                                              │
+ │  ❯ Hello                       print text and a number                                 │
+ │    Sum 1 to 5                  a loop                                                  │
+ │    Factorial                   a function that calls itself                            │
+ │    Greatest common divisor     a loop with a remainder                                 │
+ │    Bubble sort                 loops inside loops                                      │
+ │    Binary search               halving a sorted list                                   │
+ │    Prime numbers               a function called in a loop                             │
+ │    64-bit values               numbers too big for 32 bits                             │
+ │                                                                                        │
+ ╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+  ↑ ↓ choose   Enter open   Tab language   Esc close

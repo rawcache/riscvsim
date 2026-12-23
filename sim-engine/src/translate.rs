@@ -24,26 +24,26 @@ use std::fmt::Write as _;
 
 use identifiers::{identifier_map, IdentifierTarget};
 
+use crate::print::{PRINT_CHAR, PRINT_HEX, PRINT_INT, PRINT_TEXT, PRINT_UNSIGNED};
+
+mod c_to_cpp;
 mod c_to_rust;
 mod cpp_to_rust;
 #[allow(dead_code)]
 mod hir;
 mod identifiers;
 mod preprocess;
+mod printing;
+pub(crate) use printing::printf_text;
 mod records;
 mod rust_to_c;
 
-pub const C_SUBSET_SUPPORTED: &str = "char, short, int, long, long long, signed and unsigned (char is unsigned; ILP32 on RV32, LP64 on RV64) · casts & sizeof · character literals · local variables & fixed arrays · block scopes & shadowing · pointers: & and *, arithmetic scaled by element size, arrays decay to pointers, pointer parameters & results · pointer casts, void * & pointer-width integer casts · globals with constant initializers · string literals (read-only data) · enums & typedef · structs & unions: nesting, arrays, pointers & ->, copies, {...} and .member initializers, by-value arguments & results · arithmetic, comparisons, bitwise & compound assignment, && || ! · if/else · while/for/do-while · switch with fallthrough · break/continue (also continue inside switch) · functions (up to 7 integer args) · void functions & (void) parameter lists · recursion · prototypes without a body call hand-written assembly (psABI) · #define/#undef/#if/#ifdef";
-pub const C_SUBSET_UNSUPPORTED: &str = "function pointers & pointers to arrays · bit-fields, flexible array members, anonymous members & function pointers in structs · variable-length arrays · floats · goto · 64-bit integers on RV32 · #include & standard library calls · enums, structs & unions in C++ or Rust output (they compile to assembly)";
-pub const CPP_SUBSET_SUPPORTED: &str = "int/bool variables · C integer types, casts & sizeof · fixed arrays · enums, typedef, structs & unions (with '.', copies, {...} initializers, by-value arguments & results) · local auto with initializer · true/false · and/or/not · arithmetic & control flow incl. do-while & switch · functions (up to 7 int/bool args, including void helpers) · recursion · #define/#if preprocessor";
-pub const CPP_SUBSET_UNSUPPORTED: &str = "classes & inheritance · templates · polymorphism · \
-overloading · pointers & references · globals · strings · floats · standard library · \
-enums, structs & unions in C or Rust output (they compile to assembly)";
-pub const RUST_SUBSET_SUPPORTED: &str = "i32/bool values · let/let mut · fixed local arrays · \
-arithmetic & control flow · while/loop/for ranges · functions (up to 7 scalar args) · recursion";
-pub const RUST_SUBSET_UNSUPPORTED: &str = "references & lifetimes · structs/enums/traits \
-(C and C++ enums, structs & unions do not translate to Rust) · \
-generics · closures & match · heap collections · strings · floats · macros & standard library";
+pub const C_SUBSET_SUPPORTED: &str = "char, short, int, long, long long, signed and unsigned (char is unsigned; ILP32 on RV32, LP64 on RV64) · casts & sizeof · character literals · local variables & fixed arrays · block scopes & shadowing · pointers: & and *, arithmetic scaled by element size, arrays decay to pointers, pointer parameters & results · pointer casts, void * & pointer-width integer casts · globals with constant initializers · string literals (read-only data) · enums & typedef · structs & unions: nesting, arrays, pointers & ->, copies, {...} and .member initializers, by-value arguments & results · arithmetic, comparisons, bitwise & compound assignment, && || ! · if/else · while/for/do-while · switch with fallthrough · break/continue (also continue inside switch) · functions (up to 7 integer args) · void functions & (void) parameter lists · recursion · prototypes without a body call hand-written assembly (psABI) · #define/#undef/#if/#ifdef · #include of stdio.h, stdlib.h, stdint.h, stdbool.h & string.h · printing with printf (%d, %i, %u, %x, %c, %s, %%, and %ld & %lld on RV64), puts & putchar · to C++: also structs, unions, enums, typedefs, pointers, globals & text · to Rust: also unsigned types & all for loops";
+pub const C_SUBSET_UNSUPPORTED: &str = "function pointers & pointers to arrays · bit-fields, flexible array members, anonymous members & function pointers in structs · variable-length arrays · floats & other decimal numbers · goto · 64-bit integers on RV32 · scanf & all other library functions · other headers · widths in printf, such as %5d · to C++: reading a union member other than the one written last · to Rust: structs, unions, enums, typedefs, pointers, text in variables, globals, long, bool & %x (they compile to assembly) · to Rust: arrays without first values & variables that may be read before they are set";
+pub const CPP_SUBSET_SUPPORTED: &str = "int/bool variables · C integer types, casts & sizeof · fixed arrays · enums, typedef, structs & unions (with '.', copies, {...} initializers, by-value arguments & results) · local auto with initializer · true/false · and/or/not · arithmetic & control flow incl. do-while & switch · functions (up to 7 int/bool args, including void helpers) · recursion · #define/#if preprocessor · #include of iostream, cstdio, cstdlib, cstdint & cstring · printing with std::cout, std::endl, printf, puts & putchar";
+pub const CPP_SUBSET_UNSUPPORTED: &str = "classes & inheritance · templates · polymorphism · overloading · pointers & references · globals · std::string & text in variables · floats & other decimal numbers · std::cin, scanf & the rest of the standard library · other headers · widths in printf, such as %5d · enums, structs & unions in C or Rust output (they compile to assembly) · C integer types other than int in Rust output";
+pub const RUST_SUBSET_SUPPORTED: &str = "i32/bool values · u32, i16, u16, i8, u8 & char · let/let mut · fixed local arrays · arithmetic & control flow · while/loop/for ranges · functions (up to 7 scalar args) · recursion · fixed text in quotes · printing with println! & print! ({} and {name}) · std::process::exit as the one line of main";
+pub const RUST_SUBSET_UNSUPPORTED: &str = "references & lifetimes · structs/enums/traits (C and C++ enums, structs & unions do not translate to Rust) · generics · closures & match · heap collections · String · floats & other decimal numbers · widths & formats such as {:5} & {:?} · other macros & the rest of the standard library";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranslateError {
@@ -613,6 +613,27 @@ impl<'a> Decompiler<'a> {
         format!("*({ty} *)({} + {imm})", reg(base))
     }
 
+    /// The number in `a7` at this `ecall`, when it is certain: nothing sets
+    /// it anywhere (0), or a `li` does so in the straight line before it.
+    fn ecall_number(&self, ins: &PseudoInstr) -> Option<u64> {
+        let sets = |i: &PseudoInstr| i.rd == 17 && i.op.writes_rd();
+        if !self.instrs.iter().any(sets) {
+            return Some(0);
+        }
+        let mut at = (ins.addr / 4) as usize;
+        while at > 0 && !self.text_label.contains_key(&at) {
+            at -= 1;
+            let before = &self.instrs[at];
+            if sets(before) {
+                return (before.op == PseudoOp::Addi && before.rs1 == 0).then_some(before.imm as u64);
+            }
+            if before.op.is_branch() || matches!(before.op, PseudoOp::Jal | PseudoOp::Jalr) {
+                return None;
+            }
+        }
+        None
+    }
+
     fn instr_to_c(&mut self, ins: &PseudoInstr) -> String {
         let rd = reg(ins.rd);
         let rs1 = reg(ins.rs1);
@@ -857,7 +878,15 @@ impl<'a> Decompiler<'a> {
                     format!("/* indirect jump: jalr {rd}, {imm}({rs1}) */")
                 }
             }
-            PseudoOp::Ecall => "return a0;  /* ecall: end program */".to_string(),
+            PseudoOp::Ecall => match self.ecall_number(ins) {
+                Some(PRINT_INT) => "printf(\"%ld\", a0);  /* ecall 1 */".to_string(),
+                Some(PRINT_TEXT) => "printf(\"%s\", (char *)a0);  /* ecall 4 */".to_string(),
+                Some(PRINT_CHAR) => "putchar(a0);  /* ecall 11 */".to_string(),
+                Some(PRINT_HEX) => "printf(\"%lx\", a0);  /* ecall 34 */".to_string(),
+                Some(PRINT_UNSIGNED) => "printf(\"%lu\", a0);  /* ecall 36 */".to_string(),
+                Some(_) => "return a0;  /* ecall: end program */".to_string(),
+                None => "ecall(a7, a0);  /* prints or ends the program, as a7 says */".to_string(),
+            },
             PseudoOp::Ebreak => "return a0;  /* ebreak: stop */".to_string(),
             PseudoOp::Fence => "/* fence (no-op here) */".to_string(),
             PseudoOp::Mulh if is_rv64 => {
@@ -930,8 +959,9 @@ pub struct AsmLine {
     pub text: String,
 }
 
-/// Compile C or C++ to RV32 or RV64 assembly and say which source line each
-/// assembly line came from. `from` is `"c"` or `"cpp"`, `xlen` is 32 or 64.
+/// Compile C, C++ or Rust to RV32 or RV64 assembly and say which source line
+/// each assembly line came from. `from` is `"c"`, `"cpp"` or `"rust"`, `xlen`
+/// is 32 or 64.
 /// The text of the lines is identical to the plain translation.
 pub fn translate_annotated(from: &str, xlen: u32, source: &str) -> Result<Vec<AsmLine>, TranslateError> {
     let (unit, mut gen) = match from {
@@ -942,8 +972,13 @@ pub fn translate_annotated(from: &str, xlen: u32, source: &str) -> Result<Vec<As
             (unit, if xlen == 64 { CodeGen::new_rv64("C") } else { CodeGen::new() })
         }
         "cpp" => (parse_cpp_unit(source, if xlen == 64 { 64 } else { 32 })?, if xlen == 64 { CodeGen::new_rv64("C++") } else { CodeGen::new_cpp() }),
+        "rust" => {
+            let hir = hir::typed_hir_from_rust(source)?;
+            rust_to_c::validate(&hir)?;
+            (hir.ast, if xlen == 64 { CodeGen::new_rv64("Rust") } else { CodeGen::new_rust() })
+        }
         other => {
-            return Err(TranslateError::new(0, format!("annotated output is available for c and cpp, not {other}")));
+            return Err(TranslateError::new(0, format!("annotated output is available for c, cpp and rust, not {other}")));
         }
     };
     gen.annotate = true;
@@ -968,16 +1003,22 @@ pub fn translate_annotated(from: &str, xlen: u32, source: &str) -> Result<Vec<As
 pub fn c_to_cpp(source: &str) -> Result<String, TranslateError> {
     let tokens = lex(source)?;
     let mut parser = Parser::new_c(tokens);
-    let unit = parser.parse_unit()?;
-    records::reject_user_types(&unit, "C", "C++")?;
-    reject_memory_features(&unit, "C", "C++")?;
+    let mut unit = parser.parse_unit()?;
+    if unit.memory_line.is_some() || unit.user_types.is_some() || cpp_needs_more_than_words(&unit) {
+        // What is wrong as C is wrong here as well. A program with 64-bit
+        // numbers compiles for RV64 only.
+        c_to_asm(source).or_else(|e| c_to_asm64(source).map_err(|_| e))?;
+        return c_to_cpp::translate(source);
+    }
+    printing::settle(&mut unit, true)?;
     Ok(SourceEmitter::new(SourceDialect::Cpp).emit(&unit))
 }
 
 /// Translate the documented C++ int/bool subset to compilable C subset source.
 pub fn cpp_to_c(source: &str) -> Result<String, TranslateError> {
-    let unit = parse_cpp_unit(source, 32)?;
+    let mut unit = parse_cpp_unit(source, 32)?;
     records::reject_user_types(&unit, "C++", "C")?;
+    printing::settle(&mut unit, false)?;
     Ok(SourceEmitter::new(SourceDialect::C).emit(&unit))
 }
 
@@ -1056,6 +1097,10 @@ enum Tok {
     Sym(&'static str),
     /// C string literal bytes (escapes decoded, no terminating NUL).
     Str(Vec<u8>),
+    /// A Rust character, or a C++ one whose type shows (after `<<` or `auto c =`).
+    Char(i64),
+    /// An included header, or `using namespace std`. The parser takes these out.
+    Header(&'static str),
     Eof,
 }
 
@@ -1136,6 +1181,7 @@ fn cast_target(op: &str) -> Option<ScalarType> {
         .iter()
         .find(|(_, o)| *o == op)
         .and_then(|(k, _)| c_int_type(k))
+        .or_else(|| op.strip_prefix("as ").and_then(rust_type))
         .or_else(|| pointer_casts().iter().find(|(_, o)| *o == op).map(|(t, _)| *t))
 }
 
@@ -1185,6 +1231,7 @@ fn c_type_keyword(value_type: ScalarType) -> &'static str {
 /// The C spelling of a type for diagnostics (`int`, `char **`).
 fn c_type_name(value_type: ScalarType) -> String {
     match value_type {
+        ScalarType::Byte => "unsigned char".into(),
         ScalarType::Ptr(base, depth) => {
             let base = if base == (IntTy { bits: 32, signed: true }) {
                 "int"
@@ -1486,6 +1533,29 @@ const CPP_BANNED: [(&str, &str); 27] = [
     ("friend", "classes are not supported"),
 ];
 
+/// The integer types of Rust programs, and what `as` turns a value into.
+const RUST_CASTS: [(&str, &str); 6] =
+    [("i32", "as i32"), ("u32", "as u32"), ("i8", "as i8"), ("u8", "as u8"), ("i16", "as i16"), ("u16", "as u16")];
+
+/// How the lexer writes `std::process::exit`.
+const PROCESS_EXIT: &str = "std::process::exit";
+
+/// Marks an operation as one of Rust's `wrapping_` methods. It works out the
+/// same value as without the mark, cut to the type of its left side.
+const WRAPPING: &str = "wrapping";
+
+fn rust_type(name: &str) -> Option<ScalarType> {
+    Some(match name {
+        "i32" => ScalarType::I32,
+        "u8" => ScalarType::Byte,
+        "i8" => ScalarType::Int(IntTy { bits: 8, signed: true }),
+        "i16" => ScalarType::Int(IntTy { bits: 16, signed: true }),
+        "u16" => ScalarType::Int(IntTy { bits: 16, signed: false }),
+        "u32" => ScalarType::Int(IntTy { bits: 32, signed: false }),
+        _ => return None,
+    })
+}
+
 const RUST_BANNED: &[(&str, &str)] = &[
     ("struct", "structs are not supported"),
     ("enum", "enums are not supported"),
@@ -1540,37 +1610,82 @@ const RUST_BANNED: &[(&str, &str)] = &[
         "Result",
         "enums and standard-library types are not supported",
     ),
-    ("char", "character values are not supported"),
     ("f32", "floating point is not supported"),
     ("f64", "floating point is not supported"),
-    ("i8", "only i32 integer values are supported"),
-    ("i16", "only i32 integer values are supported"),
-    ("i64", "only i32 integer values are supported"),
-    ("i128", "only i32 integer values are supported"),
-    ("isize", "only i32 integer values are supported"),
-    ("u8", "only i32 integer values are supported"),
-    ("u16", "only i32 integer values are supported"),
-    ("u32", "only i32 integer values are supported"),
-    ("u64", "only i32 integer values are supported"),
-    ("u128", "only i32 integer values are supported"),
+    ("i64", "only i32, u32 and the smaller integers are supported"),
+    ("i128", "only i32, u32 and the smaller integers are supported"),
+    ("isize", "only i32, u32 and the smaller integers are supported"),
+    ("u64", "only i32, u32 and the smaller integers are supported"),
+    ("u128", "only i32, u32 and the smaller integers are supported"),
     ("int", "Rust integer types must be written as i32"),
 ];
 
 fn lex_dialect(src: &str, dialect: LexDialect) -> Result<Vec<SpTok>, TranslateError> {
     check_source_limits(src)?;
-    let preprocessed;
+    let (preprocessed, headers);
     let src = if dialect != LexDialect::Rust && preprocess::needed(src) {
-        preprocessed = preprocess::preprocess(src)?;
+        (preprocessed, headers) = preprocess::preprocess(src, dialect == LexDialect::Cpp)?;
         preprocessed.as_str()
     } else {
+        headers = Vec::new();
         src
     };
     let mut toks = lex_dialect_unchecked(src, dialect)?;
+    if dialect == LexDialect::C && headers.contains(&"stdbool.h") {
+        for token in &mut toks {
+            if matches!(&token.tok, Tok::Ident(name) if name == "bool") {
+                token.tok = Tok::Kw("bool");
+            }
+        }
+    }
+    toks.splice(0..0, headers.into_iter().map(|name| SpTok { tok: Tok::Header(name), line: 1 }));
     if dialect != LexDialect::Rust {
         toks = merge_c_type_specifiers(toks)?;
     }
     check_bracket_depth(&toks)?;
     Ok(toks)
+}
+
+/// `using namespace std;`, or a name after `std::` that printing needs.
+/// `ahead` is the rest of the line after `word`; the number is how much of
+/// it belongs to the token.
+fn std_name(word: &str, ahead: &str, line: usize) -> Result<Option<(Tok, usize)>, TranslateError> {
+    let rest = ahead.trim_start();
+    let used = |rest: &str| ahead.chars().count() - rest.chars().count();
+    if word == "using" {
+        let mut rest = rest;
+        for part in ["namespace", "std", ";"] {
+            let Some(after) = rest.strip_prefix(part) else { return Ok(None) };
+            rest = if part == ";" { after } else { after.trim_start() };
+        }
+        return Ok(Some((Tok::Header("using namespace std"), used(rest))));
+    }
+    let Some(rest) = rest.strip_prefix("::") else { return Ok(None) };
+    let rest = rest.trim_start();
+    let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(rest.len());
+    let token = match &rest[..end] {
+        "cout" => "std::cout",
+        "endl" => "std::endl",
+        "printf" => "printf",
+        "puts" => "puts",
+        "putchar" => "putchar",
+        name => {
+            return Err(TranslateError::new(
+                line,
+                format!(
+                    "{}",
+                    match name {
+                        "cin" => "programs here cannot read input with std::cin; put the value in the program instead".to_string(),
+                        _ => format!(
+                            "unsupported: this program uses std::{name}; of the C++ standard library, use only std::cout, \
+                             std::endl, printf, puts and putchar"
+                        ),
+                    }
+                ),
+            ))
+        }
+    };
+    Ok(Some((Tok::Ident(token.into()), used(&rest[end..]))))
 }
 
 /// Apply the shared source-size limits (see `crate::limits`).
@@ -1642,7 +1757,7 @@ there is no standard library here",
                     ));
                 }
             }
-            if dialect != LexDialect::Rust && c == '\'' {
+            if c == '\'' {
                 chars.next();
                 let mut body = String::new();
                 let mut closed = false;
@@ -1668,7 +1783,15 @@ there is no standard library here",
                 }
                 match (closed, c_char_literal_value(&body)) {
                     (true, Some(value)) => {
-                        toks.push(SpTok { tok: Tok::Int(value), line });
+                        let after_stream = match toks.as_slice() {
+                            [.., SpTok { tok: Tok::Sym("<<"), .. }] => true,
+                            [.., SpTok { tok: Tok::Sym("<<"), .. }, SpTok { tok: Tok::Sym("("), .. }] => true,
+                            // `auto c = 'q';` makes a char
+                            [.., SpTok { tok: Tok::Kw("auto"), .. }, _, SpTok { tok: Tok::Sym("="), .. }] => true,
+                            _ => false,
+                        };
+                        let shown = dialect == LexDialect::Rust || (dialect == LexDialect::Cpp && after_stream);
+                        toks.push(SpTok { tok: if shown { Tok::Char(value) } else { Tok::Int(value) }, line });
                         continue;
                     }
                     _ => {
@@ -1682,10 +1805,12 @@ there is no standard library here",
                     }
                 }
             }
-            if dialect == LexDialect::C && c == '"' {
+            if c == '"' {
                 let bytes = lex_c_string(&mut chars, line)?;
                 // adjacent literals concatenate ("ab" "cd" is "abcd")
-                if let Some(SpTok { tok: Tok::Str(previous), .. }) = toks.last_mut() {
+                if dialect == LexDialect::Rust {
+                    toks.push(SpTok { tok: Tok::Str(bytes), line });
+                } else if let Some(SpTok { tok: Tok::Str(previous), .. }) = toks.last_mut() {
                     previous.extend_from_slice(&bytes);
                     if previous.len() > crate::limits::MAX_STRING_LITERAL_BYTES {
                         return Err(string_too_long(line));
@@ -1806,6 +1931,18 @@ there is no standard library here",
                 ));
             }
             let n = n as i64;
+            // `5i32`, `4294967295u32`: a number that says its type.
+            let suffix: String = chars.clone().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            if let Some((name, _)) = RUST_CASTS.iter().find(|(name, _)| *name == suffix) {
+                for _ in 0..suffix.len() {
+                    chars.next();
+                }
+                if suffix != "i32" {
+                    let words = [Tok::Sym("("), Tok::Int(n), Tok::Kw("as"), Tok::Kw(name), Tok::Sym(")")];
+                    toks.extend(words.into_iter().map(|tok| SpTok { tok, line }));
+                    continue;
+                }
+            }
             toks.push(SpTok {
                 tok: Tok::Int(n),
                 line,
@@ -1840,10 +1977,24 @@ there is no standard library here",
                     "bool" => Some(Tok::Kw("bool")),
                     "as" => Some(Tok::Kw("as")),
                     "usize" => Some(Tok::Kw("usize")),
+                    "char" => Some(Tok::Kw("char")),
+                    "str" if toks.last().is_some_and(|t| t.tok == Tok::Sym("&")) => Some(Tok::Kw("str")),
                     "true" => Some(Tok::Bool(true)),
                     "false" => Some(Tok::Bool(false)),
-                    _ => None,
+                    word => RUST_CASTS.iter().find(|(name, _)| *name == word).map(|(name, _)| Tok::Kw(name)),
                 };
+                if ident == "std" {
+                    // The one path of the library a program can use.
+                    let ahead: String = chars.clone().take(80).take_while(|c| *c != '\n').collect();
+                    let rest = ahead.strip_prefix("::process::exit").filter(|rest| rest.starts_with('('));
+                    if let Some(rest) = rest {
+                        for _ in 0..ahead.chars().count() - rest.chars().count() {
+                            chars.next();
+                        }
+                        toks.push(SpTok { tok: Tok::Ident(PROCESS_EXIT.into()), line });
+                        continue;
+                    }
+                }
                 if let Some(tok) = rust_token {
                     toks.push(SpTok { tok, line });
                     continue;
@@ -1872,6 +2023,16 @@ there is no standard library here",
                 if let Some(tok) = cpp_token {
                     toks.push(SpTok { tok, line });
                     continue;
+                }
+                if ident == "using" || ident == "std" {
+                    let ahead: String = chars.clone().take(80).take_while(|c| *c != '\n').collect();
+                    if let Some((token, length)) = std_name(&ident, &ahead, line)? {
+                        for _ in 0..length {
+                            chars.next();
+                        }
+                        toks.push(SpTok { tok: token, line });
+                        continue;
+                    }
                 }
                 if let Some((_, why)) = CPP_BANNED.iter().find(|(keyword, _)| *keyword == ident) {
                     return Err(TranslateError::new(line, format!("unsupported: {why}")));
@@ -2004,6 +2165,13 @@ there is no standard library here",
         }
         if c == '.' {
             if dialect == LexDialect::Rust {
+                // `a.wrapping_add(b)`, also at the start of the next line.
+                let rest: String = chars.clone().skip(1).skip_while(|c| c.is_whitespace()).take(9).collect();
+                if rest == "wrapping_" {
+                    chars.next();
+                    toks.push(SpTok { tok: Tok::Sym("."), line });
+                    continue;
+                }
                 return Err(TranslateError::new(
                     line,
                     "unsupported: methods, fields, and floating-point syntax are not supported",
@@ -2042,6 +2210,9 @@ enum ScalarType {
     I32,
     Bool,
     Unit,
+    /// Rust's `u8`. It has the values of an unsigned char, but prints as a
+    /// number.
+    Byte,
     /// Any other integer type (C `char`..`unsigned long long`). Plain C
     /// `int` is always `I32`.
     Int(IntTy),
@@ -2235,6 +2406,7 @@ enum Stmt {
     Return(Option<Expr>, ReturnProvenance, usize),
     Break(usize),
     Continue(usize),
+    Print(printing::Print),
 }
 
 struct Func {
@@ -2314,12 +2486,15 @@ struct SourceEmitter {
     return_types: HashMap<String, ScalarType>,
     current_return_type: ScalarType,
     names: HashMap<String, String>,
+    /// No unsigned or smaller types anywhere, so `auto` can stand for int.
+    only_ints: bool,
 }
 
 impl SourceEmitter {
     fn new(dialect: SourceDialect) -> Self {
         Self {
             dialect,
+            only_ints: true,
             out: String::new(),
             bool_bindings: HashSet::new(),
             return_types: HashMap::new(),
@@ -2329,6 +2504,7 @@ impl SourceEmitter {
     }
 
     fn emit(mut self, unit: &Unit) -> String {
+        self.only_ints = reject_extended_types(unit, "", "").is_ok();
         let mut source_names = Vec::new();
         for prototype in &unit.prototypes {
             source_names.push(prototype.name.as_str());
@@ -2361,6 +2537,7 @@ impl SourceEmitter {
         );
         self.out
             .push_str("// Compilable within the documented integer subset.\n\n");
+        self.out.push_str(printing::includes(unit, self.dialect == SourceDialect::Cpp));
         for prototype in &unit.prototypes {
             let parameters = prototype
                 .parameters
@@ -2547,6 +2724,22 @@ impl SourceEmitter {
             Stmt::Continue(_) => {
                 let _ = writeln!(self.out, "{indent}continue;");
             }
+            Stmt::Print(print) => {
+                let parts: Vec<printing::Part> = print
+                    .items
+                    .iter()
+                    .map(|item| match item {
+                        printing::Item::Text(text) => printing::Part::Text(text.clone()),
+                        printing::Item::Value(e, shown) => printing::Part::Value(self.expression(e), *shown),
+                    })
+                    .collect();
+                let line = match (print.first, parts.is_empty()) {
+                    (_, true) => ";".into(),
+                    (true, _) => printing::printf_line(&parts),
+                    (false, _) => printing::cout_line(&parts),
+                };
+                let _ = writeln!(self.out, "{indent}{line}");
+            }
         }
     }
 
@@ -2578,7 +2771,7 @@ impl SourceEmitter {
             SourceDialect::C => "int",
             SourceDialect::Cpp
                 if source.declared_type.is_none()
-                    || initial.is_some_and(cpp_auto_preserves_c_int) =>
+                    || self.only_ints && initial.is_some_and(cpp_auto_preserves_c_int) =>
             {
                 "auto"
             }
@@ -2744,7 +2937,7 @@ fn collect_cpp_binding_types(
                 }
                 collect_cpp_binding_types(body, types, return_types);
             }
-            Stmt::Expr(..) | Stmt::Return(..) | Stmt::Break(..) | Stmt::Continue(..) => {}
+            Stmt::Expr(..) | Stmt::Return(..) | Stmt::Break(..) | Stmt::Continue(..) | Stmt::Print(_) => {}
         }
     }
 }
@@ -2764,7 +2957,7 @@ fn collect_declared_names<'a>(statements: &'a [Stmt], names: &mut Vec<&'a str>) 
                 }
                 collect_declared_names(body, names);
             }
-            Stmt::Expr(..) | Stmt::Return(..) | Stmt::Break(..) | Stmt::Continue(..) => {}
+            Stmt::Expr(..) | Stmt::Return(..) | Stmt::Break(..) | Stmt::Continue(..) | Stmt::Print(_) => {}
         }
     }
 }
@@ -2865,6 +3058,11 @@ fn validate_cpp_statements(
             }
             Stmt::Return(value, _, _) => {
                 if let Some(value) = value {
+                    validate_cpp_expression(value, bindings, parameter_types)?;
+                }
+            }
+            Stmt::Print(print) => {
+                for value in print.values() {
                     validate_cpp_expression(value, bindings, parameter_types)?;
                 }
             }
@@ -3017,6 +3215,11 @@ fn validate_cpp_void_statements(
                              or declare it void if it has nothing to return"
                         ),
                     ));
+                }
+            }
+            Stmt::Print(print) => {
+                for value in print.values() {
+                    validate_cpp_void_expression(value, false, return_types)?;
                 }
             }
             Stmt::Break(_) | Stmt::Continue(_) => {}
@@ -3177,11 +3380,34 @@ fn validate_rust_tokens(tokens: &[SpTok]) -> Result<(), TranslateError> {
 
         if matches!(token.tok, Tok::Ident(_))
             && matches!(next.map(|item| &item.tok), Some(Tok::Sym("!")))
+            && !matches!(&token.tok, Tok::Ident(name) if name == "println" || name == "print")
         {
             return Err(TranslateError::new(
                 token.line,
-                "unsupported: macros are not supported; call only functions defined in the source",
+                "unsupported: macros are not supported, except println! and print!; call only functions defined in the source",
             ));
+        }
+        if matches!(&token.tok, Tok::Ident(name) if name == PROCESS_EXIT) {
+            // `fn main() { std::process::exit(answer()); }`
+            let before = index.checked_sub(5).map(|at| &tokens[at..index]);
+            let in_main = before.is_some_and(|t| {
+                t[0].tok == Tok::Kw("fn")
+                    && t[1].tok == Tok::Ident("main".into())
+                    && t[2].tok == Tok::Sym("(")
+                    && t[3].tok == Tok::Sym(")")
+                    && t[4].tok == Tok::Sym("{")
+            });
+            let after: Vec<&Tok> = tokens[index + 1..].iter().take(7).map(|t| &t.tok).collect();
+            let whole = matches!(
+                after[..],
+                [Tok::Sym("("), Tok::Ident(_), Tok::Sym("("), Tok::Sym(")"), Tok::Sym(")"), Tok::Sym(";"), Tok::Sym("}")]
+            );
+            if !(in_main && whole) {
+                return Err(TranslateError::new(
+                    token.line,
+                    "std::process::exit can only be the one line of main, as in fn main() { std::process::exit(answer()); }",
+                ));
+            }
         }
         if matches!(token.tok, Tok::Sym("::")) {
             return Err(TranslateError::new(
@@ -3205,14 +3431,6 @@ fn validate_rust_tokens(tokens: &[SpTok]) -> Result<(), TranslateError> {
             return Err(TranslateError::new(
                 token.line,
                 "unsupported: dereferencing is not supported because references are outside this subset",
-            ));
-        }
-        if matches!(token.tok, Tok::Sym(".."))
-            && matches!(next.map(|item| &item.tok), Some(Tok::Sym("=")))
-        {
-            return Err(TranslateError::new(
-                token.line,
-                "unsupported: inclusive ranges are not supported; use start..end in a for loop",
             ));
         }
         if matches!(token.tok, Tok::Kw("fn"))
@@ -3248,14 +3466,17 @@ struct RustParser {
     parser: Parser,
     mutables: HashMap<String, bool>,
     returns_value: bool,
+    /// `let name = "text";`: names for fixed text, which can be printed.
+    texts: HashMap<String, Vec<u8>>,
 }
 
 impl RustParser {
     fn new(tokens: Vec<SpTok>) -> Self {
         Self {
-            parser: Parser::new(tokens),
+            parser: Parser { rust: true, ..Parser::new(tokens) },
             mutables: HashMap::new(),
             returns_value: false,
+            texts: HashMap::new(),
         }
     }
 
@@ -3314,6 +3535,7 @@ impl RustParser {
         };
         self.expect_sym("(")?;
         self.mutables.clear();
+        self.texts.clear();
         let mut params = Vec::new();
         let mut param_types = Vec::new();
         let mut param_mutability = Vec::new();
@@ -3371,7 +3593,12 @@ impl RustParser {
             ScalarType::Unit
         };
         self.expect_sym("{")?;
-        let body = self.parse_block(true)?;
+        let (return_type, body) = match self.exit_with() {
+            Some((value, line)) if name == "main" && return_type == ScalarType::Unit => {
+                (ScalarType::I32, vec![Stmt::Return(Some(value), ReturnProvenance::Explicit, line)])
+            }
+            _ => (return_type, self.parse_block(true)?),
+        };
         Ok(Func {
             name,
             params,
@@ -3383,6 +3610,29 @@ impl RustParser {
             body,
             line,
         })
+    }
+
+    /// `std::process::exit(answer()); }`: the whole body of a `main` that
+    /// ends with a number. Takes it when it is there.
+    #[inline(never)]
+    fn exit_with(&mut self) -> Option<(Expr, usize)> {
+        let at = self.parser.pos;
+        let rest: Vec<&SpTok> = self.parser.toks[at..].iter().take(8).collect();
+        let [exit, open, name, call, end, close, semicolon, brace] = rest[..] else { return None };
+        let Tok::Ident(function) = &name.tok else { return None };
+        let whole = exit.tok == Tok::Ident(PROCESS_EXIT.into())
+            && [open, call, end, close, semicolon, brace].iter().map(|t| &t.tok).eq([
+                &Tok::Sym("("),
+                &Tok::Sym("("),
+                &Tok::Sym(")"),
+                &Tok::Sym(")"),
+                &Tok::Sym(";"),
+                &Tok::Sym("}"),
+            ]);
+        let value = whole.then(|| Expr::Call(function.clone(), Vec::new(), name.line))?;
+        let line = exit.line;
+        self.parser.pos = at + 8;
+        Some((value, line))
     }
 
     fn parse_block(&mut self, allow_tail_return: bool) -> Result<Vec<Stmt>, TranslateError> {
@@ -3405,6 +3655,9 @@ impl RustParser {
     }
 
     fn parse_block_statement(&mut self, allow_tail_return: bool) -> Result<Stmt, TranslateError> {
+        if self.macro_print_ahead() {
+            return self.parse_macro_print();
+        }
         match self.parser.peek().clone() {
             Tok::Kw("let") => self.parse_decl(),
             Tok::Kw("if") => self.parse_if(),
@@ -3511,14 +3764,24 @@ impl RustParser {
 
         let mut array_size = None;
         let mut declared_type = None;
+        let mut is_text = false;
         if self.eat_sym(":") {
-            if self.eat_sym("[") {
-                if !self.eat_kw("i32") {
+            if *self.parser.peek() == Tok::Sym("&") && *self.parser.peek2() == Tok::Kw("str") {
+                self.parser.next();
+                self.parser.next();
+                is_text = true;
+            } else if self.eat_sym("[") {
+                let element = match self.parser.peek() {
+                    Tok::Kw(name) => rust_type(name),
+                    _ => None,
+                };
+                let Some(element) = element else {
                     return Err(TranslateError::new(
                         self.parser.line(),
-                        "only fixed [i32; N] arrays are supported",
+                        "only fixed [i32; N] arrays are supported (or u32 and the smaller integers)",
                     ));
-                }
+                };
+                self.parser.next();
                 if self.eat_sym("]") {
                     return Err(TranslateError::new(
                         line,
@@ -3527,7 +3790,7 @@ impl RustParser {
                 }
                 self.expect_sym(";")?;
                 array_size = Some(self.parse_array_size()?);
-                declared_type = Some(ScalarType::I32);
+                declared_type = Some(element);
                 self.expect_sym("]")?;
             } else if matches!(self.parser.peek(), Tok::Sym("(")) {
                 return Err(TranslateError::new(
@@ -3541,6 +3804,20 @@ impl RustParser {
         self.expect_sym("=").map_err(|_| {
             TranslateError::new(line, "Rust subset bindings require an initializer")
         })?;
+
+        if let (true, Tok::Str(text)) = (is_text || declared_type.is_none(), self.parser.peek().clone()) {
+            if mutable {
+                return Err(TranslateError::new(line, "text cannot change here, so write let without mut"));
+            }
+            self.parser.next();
+            self.expect_sym(";")?;
+            self.record_binding(&name, false, line)?;
+            self.texts.insert(name, text);
+            return Ok(Stmt::Print(printing::Print::new(true, line)));
+        }
+        if is_text {
+            return Err(TranslateError::new(line, "a &str must get its text in quotes, as in let name: &str = \"Ada\";"));
+        }
 
         let provenance = BindingProvenance {
             declared_type,
@@ -3747,9 +4024,10 @@ impl RustParser {
         if !self.eat_sym("..") {
             return Err(TranslateError::new(
                 self.parser.line(),
-                "unsupported: for loops require a half-open start..end range",
+                "unsupported: for loops require a half-open start..end range, or start..=end",
             ));
         }
+        let inclusive = self.eat_sym("=");
         let end = self.parser.parse_expr()?;
         self.validate_expr(&end)?;
         self.expect_sym("{")?;
@@ -3767,7 +4045,7 @@ impl RustParser {
             line,
         );
         let condition = Expr::Binary(
-            "<",
+            if inclusive { "<=" } else { "<" },
             Box::new(Expr::Var(name.clone(), line)),
             Box::new(end),
             line,
@@ -3830,8 +4108,9 @@ impl RustParser {
     fn parse_scalar_type(&mut self) -> Result<ScalarType, TranslateError> {
         let line = self.parser.line();
         match self.parser.next() {
-            Tok::Kw("i32") => Ok(ScalarType::I32),
+            Tok::Kw(name) if rust_type(name).is_some() => Ok(rust_type(name).unwrap_or(ScalarType::I32)),
             Tok::Kw("bool") => Ok(ScalarType::Bool),
+            Tok::Kw("char") => Ok(ScalarType::Int(IntTy { bits: 8, signed: false })),
             Tok::Sym("&") | Tok::Sym("&&") => Err(TranslateError::new(
                 line,
                 "unsupported: references and borrowing are not supported; use i32 or bool by value",
@@ -3843,7 +4122,7 @@ impl RustParser {
             token => Err(TranslateError::new(
                 line,
                 format!(
-                    "only i32 and bool scalar types are supported, found {}",
+                    "only i32 and bool scalar types (and char, u32 and the smaller integers) are supported, found {}",
                     show(&token)
                 ),
             )),
@@ -3857,6 +4136,9 @@ impl RustParser {
         let mut work = vec![expression];
         while let Some(expression) = work.pop() {
             match expression {
+                Expr::Var(name, line) if self.texts.contains_key(name) => {
+                    return Err(TranslateError::new(*line, format!("'{name}' is text, and text can only be printed here")))
+                }
                 Expr::Num(_, _, _) | Expr::Var(_, _) => {}
                 Expr::Index(_, index, _) | Expr::Unary(_, index, _) => work.push(index),
                 Expr::Binary(_, left, right, _) => {
@@ -3956,6 +4238,10 @@ struct Parser {
     synthetic: usize,
     /// C only: pointers, `&`, unary `*`, globals and string literals.
     pointers: bool,
+    /// Rust, where a character has a type of its own.
+    rust: bool,
+    /// What was included, and `using namespace std`.
+    headers: Vec<&'static str>,
     /// String literals seen so far (they become read-only globals).
     strings: Vec<Vec<u8>>,
     memory_line: Option<usize>,
@@ -3971,7 +4257,15 @@ const PARSER_RECURSION_LIMIT: usize = crate::limits::MAX_NESTING_DEPTH;
 
 impl Parser {
     fn new(toks: Vec<SpTok>) -> Self {
+        let mut headers = Vec::new();
         let mut toks = toks;
+        toks.retain(|t| match t.tok {
+            Tok::Header(name) => {
+                headers.push(name);
+                false
+            }
+            _ => true,
+        });
         if toks.last().map(|t| t.tok != Tok::Eof).unwrap_or(true) {
             let line = toks.last().map(|t| t.line).unwrap_or(1);
             toks.push(SpTok { tok: Tok::Eof, line });
@@ -3982,6 +4276,8 @@ impl Parser {
             depth: 0,
             synthetic: 0,
             pointers: false,
+            rust: false,
+            headers,
             strings: Vec::new(),
             memory_line: None,
             rec: Box::default(),
@@ -4131,6 +4427,7 @@ impl Parser {
     }
 
     fn parse_unit(&mut self) -> Result<Unit, TranslateError> {
+        self.check_library()?;
         let mut unit = self.parse_unit_tree()?;
         check_tree_depth(&unit)?;
         resolve_block_scopes(&mut unit)?;
@@ -4608,6 +4905,11 @@ impl Parser {
 
     fn parse_stmt_inner(&mut self) -> Result<Stmt, TranslateError> {
         let line = self.line();
+        // Kept out of this function: it calls itself for every nested
+        // statement, so its stack frame must stay small.
+        if self.print_ahead() {
+            return self.parse_print(line);
+        }
         match self.peek().clone() {
             Tok::Sym(";") => (|| -> Result<Stmt, TranslateError> {
                 self.next();
@@ -5079,7 +5381,6 @@ enum Postfix {
     Index,
     Call,
     Increment,
-    As,
     /// `.member` / `->member`
     Member,
 }
@@ -5089,7 +5390,6 @@ fn postfix_kind(token: &Tok) -> Postfix {
         Tok::Sym("[") => Postfix::Index,
         Tok::Sym("(") => Postfix::Call,
         Tok::Sym("++") | Tok::Sym("--") => Postfix::Increment,
-        Tok::Kw("as") => Postfix::As,
         Tok::Sym(".") | Tok::Sym("->") => Postfix::Member,
         _ => Postfix::None,
     }
@@ -5143,6 +5443,9 @@ fn binary_operator(token: &Tok) -> Option<(&'static str, u8)> {
 impl Parser {
     fn parse_binary(&mut self, min_prec: u8) -> Result<Expr, TranslateError> {
         let mut lhs = self.parse_unary()?;
+        if self.rust {
+            lhs = self.parse_rust_casts(lhs)?;
+        }
         let mut chain = 0usize;
         loop {
             let Some((op, prec)) = binary_operator(self.peek()) else { break };
@@ -5303,8 +5606,9 @@ impl Parser {
             Postfix::Index => self.index_suffix(e, line),
             Postfix::Call => self.call_suffix(e, line),
             Postfix::Increment => self.increment_suffix(e, line),
+            Postfix::Member if self.rust => self.method_suffix(e, line),
             Postfix::Member => self.member_suffix(e, line),
-            Postfix::As | Postfix::None => self.as_suffix(e, line),
+            Postfix::None => Ok(e),
         }
     }
 
@@ -5376,13 +5680,64 @@ impl Parser {
         Ok(Expr::Assign(Box::new(lv), Box::new(Expr::Num(1, ScalarType::I32, line)), provenance, line))
     }
 
+    /// `value as u32`, any number of times. In Rust `as` binds more tightly
+    /// than `*` and less tightly than `-` or `!`.
     #[inline(never)]
-    fn as_suffix(&mut self, e: Expr, line: usize) -> Result<Expr, TranslateError> {
-        self.next();
-        if !matches!(self.next(), Tok::Kw("usize")) {
-            return Err(TranslateError::new(line, "only 'as usize' casts are supported for array indexes"));
+    fn parse_rust_casts(&mut self, mut e: Expr) -> Result<Expr, TranslateError> {
+        let mut chain = 0usize;
+        while *self.peek() == Tok::Kw("as") {
+            chain += 1;
+            if chain > crate::limits::MAX_NESTING_DEPTH {
+                return Err(self.long_chain_error());
+            }
+            let line = self.line();
+            self.next();
+            let token = self.next();
+            let op = match &token {
+                Tok::Kw("usize") => Some("as usize"),
+                Tok::Kw(name) => RUST_CASTS.iter().find(|(known, _)| known == name).map(|(_, op)| *op),
+                _ => None,
+            };
+            let Some(op) = op else {
+                return Err(TranslateError::new(line, format!("'as' can turn a value into i32, u32, i16, u16, i8, u8 or, for an array index, usize, but found {}", show(&token))));
+            };
+            e = Expr::Unary(op, Box::new(e), line);
         }
-        Ok(Expr::Unary("as usize", Box::new(e), line))
+        Ok(e)
+    }
+
+    /// `a.wrapping_add(b)` and its family.
+    #[inline(never)]
+    fn method_suffix(&mut self, e: Expr, line: usize) -> Result<Expr, TranslateError> {
+        self.next();
+        let name = match self.next() {
+            Tok::Ident(name) => name,
+            other => return Err(TranslateError::new(line, format!("expected a method name after '.', found {}", show(&other)))),
+        };
+        let op = match name.as_str() {
+            "wrapping_add" => "+",
+            "wrapping_sub" | "wrapping_neg" => "-",
+            "wrapping_mul" => "*",
+            "wrapping_div" => "/",
+            "wrapping_rem" => "%",
+            "wrapping_shl" => "<<",
+            "wrapping_shr" => ">>",
+            _ => {
+                return Err(TranslateError::new(
+                    line,
+                    format!("unsupported: the method {name}; of the methods of numbers, use only the wrapping ones, such as wrapping_add"),
+                ))
+            }
+        };
+        self.expect_sym("(")?;
+        let e = if name == "wrapping_neg" {
+            Expr::Unary("-", Box::new(e), line)
+        } else {
+            let value = self.parse_expr()?;
+            Expr::Binary(op, Box::new(e), Box::new(value), line)
+        };
+        self.expect_sym(")")?;
+        Ok(Expr::Unary(WRAPPING, Box::new(e), line))
     }
 
     fn parse_primary(&mut self) -> Result<Expr, TranslateError> {
@@ -5401,7 +5756,16 @@ impl Parser {
         match self.next() {
             Tok::Int(n) => Ok(Expr::Num(n, ScalarType::I32, line)),
             Tok::Bool(value) => Ok(Expr::Num(i64::from(value), ScalarType::Bool, line)),
-            Tok::Ident(n) => self.name_expr(n, line),
+            Tok::Char(n) if self.rust => Ok(Expr::Num(n, ScalarType::Int(IntTy { bits: 8, signed: false }), line)),
+            Tok::Char(n) => Ok(Expr::Num(n, ScalarType::Int(IntTy { bits: 8, signed: true }), line)),
+            Tok::Ident(n) => match self.print_as_value(&n, line) {
+                Some(error) if !self.rust => Err(error),
+                _ => self.name_expr(n, line),
+            },
+            Tok::Str(_) if !self.pointers => Err(TranslateError::new(
+                line,
+                "unsupported: string/char literals are not yet translatable here; text in quotes can only be printed",
+            )),
             Tok::Str(bytes) => Ok(self.string_literal(bytes, line)),
             t => Err(TranslateError::new(
                 line,
@@ -5460,6 +5824,7 @@ fn check_tree_depth(unit: &Unit) -> Result<(), TranslateError> {
                     work.extend(body.iter().map(|s| (Node::S(s), next)));
                 }
                 Stmt::Return(e, _, _) => work.extend(e.iter().map(|e| (Node::E(e), next))),
+                Stmt::Print(print) => work.extend(print.values().map(|e| (Node::E(e), next))),
                 Stmt::Break(_) | Stmt::Continue(_) => {}
             },
             Node::E(expression) => match expression {
@@ -5600,6 +5965,7 @@ impl Scopes<'_> {
             }
             Stmt::Expr(e, _) => self.expr(e)?,
             Stmt::Return(e, _, _) => e.iter_mut().try_for_each(|e| self.expr(e))?,
+            Stmt::Print(print) => print.values_mut().try_for_each(|e| self.expr(e))?,
             Stmt::If(c, a, b, _) => {
                 self.expr(c)?;
                 self.scoped(a)?;
@@ -5725,6 +6091,7 @@ fn stmt_line(s: &Stmt) -> usize {
     match s {
         Stmt::Decl(_, _, _, l) | Stmt::DeclArray(_, _, _, _, _, l) | Stmt::Return(_, _, l) => *l,
         Stmt::Break(l) | Stmt::Continue(l) => *l,
+        Stmt::Print(print) => print.line,
         Stmt::Expr(e, _) | Stmt::If(e, _, _, _) | Stmt::While(e, _, _) => expr_line(e),
         Stmt::For(init, c, _, body, _) => init
             .as_deref()
@@ -5756,6 +6123,8 @@ fn show(t: &Tok) -> String {
         Tok::Kw(k) => format!("'{k}'"),
         Tok::Sym(s) => format!("'{s}'"),
         Tok::Str(_) => "a string literal".into(),
+        Tok::Char(_) => "a character".into(),
+        Tok::Header(name) => format!("'{name}'"),
         Tok::Eof => "end of input".into(),
     }
 }
@@ -5796,6 +6165,8 @@ struct CodeGen {
     /// (so `&local` sees the same bytes a load of the local does).
     memory: bool,
     globals: Vec<Global>,
+    /// Fixed text the prints need, each once.
+    texts: Vec<Vec<u8>>,
     /// Write `#@line N` markers before the code of each source line
     /// (only for [`translate_annotated`]; plain output never has them).
     annotate: bool,
@@ -5833,6 +6204,7 @@ impl CodeGen {
             wide: false,
             memory: false,
             globals: Vec::new(),
+            texts: Vec::new(),
             annotate: false,
         }
     }
@@ -6025,12 +6397,16 @@ impl CodeGen {
             ));
         }
         self.line("call main");
+        if printing::prints(unit) {
+            self.line("li a7, 10  # 10 ends the program");
+        }
         self.line("ecall");
         self.line("");
         for f in &unit.funcs {
             self.emit_func(f)?;
         }
         self.emit_data();
+        self.emit_texts();
         Ok(std::mem::take(&mut self.out))
     }
 
@@ -6236,6 +6612,7 @@ impl CodeGen {
                 Stmt::Decl(_, Some(e), _, _) | Stmt::Expr(e, _) | Stmt::Return(Some(e), _, _) => {
                     self.check_pointer_expr(e, ctx)?
                 }
+                Stmt::Print(print) => print.values().try_for_each(|e| self.check_pointer_expr(e, ctx))?,
                 Stmt::DeclArray(_, _, init, _, _, _) => {
                     for e in init {
                         self.check_pointer_expr(e, ctx)?;
@@ -6343,6 +6720,7 @@ impl CodeGen {
     fn emit_stmt(&mut self, s: &Stmt, ctx: &mut FnCtx, ret: &str) -> Result<(), TranslateError> {
         self.mark(stmt_line(s));
         match s {
+            Stmt::Print(print) => self.emit_print(print, ctx)?,
             Stmt::Decl(name, init, _, line) => (|| -> Result<(), TranslateError> {
                 let Slot::Local(off) = ctx.vars[name].clone() else {
                     unreachable!()
@@ -6352,7 +6730,7 @@ impl CodeGen {
                     let init_type = self.expr_type(e, ctx);
                     self.check_conversion(e, init_type, declared, *line)?;
                     let t = self.emit_expr(e, ctx)?;
-                    if self.source_language == "C++"
+                    if self.source_language != "Rust"
                         && ctx.types.get(name) == Some(&ScalarType::Bool)
                     {
                         self.line(&format!("snez {t}, {t}"));
@@ -6425,7 +6803,7 @@ impl CodeGen {
                     let value_type = self.expr_type(e, ctx);
                     self.check_conversion(e, value_type, ctx.return_type, *line)?;
                     let t = self.emit_expr(e, ctx)?;
-                    if self.source_language == "C++" && ctx.return_type == ScalarType::Bool {
+                    if self.source_language != "Rust" && ctx.return_type == ScalarType::Bool {
                         self.line(&format!("snez {t}, {t}"));
                     }
                     if !Self::is_legacy(ctx.return_type) || !Self::is_legacy(value_type) {
@@ -6518,6 +6896,15 @@ impl CodeGen {
                 ctx.loops.pop();
                 self.mark(source.line);
                 let _ = writeln!(self.out, "{cont}:");
+                if let (Some(slot), Some(Expr::Binary("<=", iterator, _, _))) = (range_bound, cond) {
+                    // The last round ends here: one more step could go past
+                    // the largest number.
+                    let current = self.emit_expr(iterator, ctx)?;
+                    let bound = self.push_temp(ctx, source.line)?;
+                    self.line(&format!("lw {bound}, {slot}(sp)  # Rust range end"));
+                    self.line(&format!("beq {current}, {bound}, {end}"));
+                    ctx.depth -= 2;
+                }
                 if let Some(p) = post {
                     self.emit_expr(p, ctx)?;
                     ctx.depth -= 1;
@@ -6552,13 +6939,13 @@ impl CodeGen {
         bound_slot: i32,
         ctx: &mut FnCtx,
     ) -> Result<&'static str, TranslateError> {
-        let Expr::Binary("<", iterator, _, line) = condition else {
+        let Expr::Binary(operator @ ("<" | "<="), iterator, _, line) = condition else {
             return Err(TranslateError::new(0, "internal: malformed Rust range"));
         };
         let current = self.emit_expr(iterator, ctx)?;
         let bound = self.push_temp(ctx, *line)?;
         self.line(&format!("lw {bound}, {bound_slot}(sp)  # Rust range end"));
-        self.emit_binary_registers("<", current, bound, *line)?;
+        self.emit_binary_registers(operator, current, bound, *line)?;
         ctx.depth -= 1;
         Ok(current)
     }
@@ -6628,8 +7015,11 @@ impl CodeGen {
         match op {
             "-" if self.is_rv64() => self.line(&format!("subw {t}, zero, {t}")),
             "-" => self.line(&format!("neg {t}, {t}")),
-            "!" if self.source_language == "Rust" && value_type == ScalarType::I32 => {
-                self.line(&format!("not {t}, {t}"))
+            "!" if self.source_language == "Rust" && value_type != ScalarType::Bool => {
+                self.line(&format!("not {t}, {t}"));
+                if value_type != ScalarType::I32 {
+                    self.normalize(t, value_type);
+                }
             }
             "!" => self.line(&format!("seqz {t}, {t}")),
             _ => self.line(&format!("not {t}, {t}")),
@@ -6723,6 +7113,12 @@ indexed here (passing arrays around needs pointers, which are not yet translatab
                 self.convert(t, from, to);
                 Ok(t)
             })(),
+            Expr::Unary(op, inner, _) if *op == WRAPPING => (|| -> Result<&'static str, TranslateError> {
+                let (from, to) = (self.expr_type(inner, ctx), self.expr_type(e, ctx));
+                let t = self.emit_expr(inner, ctx)?;
+                self.convert(t, from, to);
+                Ok(t)
+            })(),
             Expr::Unary(op, inner, line) if op.starts_with("sizeof") => (|| -> Result<&'static str, TranslateError> {
                 let size = if let Some((keyword, _)) = C_SIZEOF_OPS.iter().find(|(_, o)| o == op) {
                     i64::from(self.ty(c_int_type(keyword).unwrap_or(ScalarType::I32)).bits / 8)
@@ -6802,7 +7198,7 @@ snippet can be called (there is no standard library here)"
                     let argument_type = self.expr_type(argument, ctx);
                     self.check_conversion(argument, argument_type, *parameter_type, *line)?;
                     let value = self.emit_expr(argument, ctx)?;
-                    if self.source_language == "C++" && *parameter_type == ScalarType::Bool {
+                    if self.source_language != "Rust" && *parameter_type == ScalarType::Bool {
                         self.line(&format!("snez {value}, {value}"));
                     }
                     if !Self::is_legacy(*parameter_type) || !Self::is_legacy(argument_type) {
@@ -7515,6 +7911,7 @@ without a cast; write ({}) if you mean it",
                 signed,
             },
             ScalarType::Ptr(..) => Ty { bits: self.xlen(), signed: false },
+            ScalarType::Byte => Ty { bits: 8, signed: false },
             _ => Ty { bits: 32, signed: true },
         }
     }
@@ -7604,6 +8001,11 @@ without a cast; write ({}) if you mean it",
                     ScalarType::Int(IntTy { bits: IntTy::LONG, signed: false })
                 } else if *op == "!" {
                     expression_scalar_type(e, &ctx.types, &self.return_types, self.source_language)
+                } else if *op == WRAPPING {
+                    match &**inner {
+                        Expr::Binary(_, left, _, _) | Expr::Unary(_, left, _) => self.expr_type(left, ctx),
+                        _ => self.expr_type(inner, ctx),
+                    }
                 } else {
                     self.promote(self.expr_type(inner, ctx))
                 }
@@ -7672,7 +8074,7 @@ without a cast; write ({}) if you mean it",
             return;
         }
         if to == ScalarType::Bool {
-            if from != ScalarType::Bool && self.source_language == "C++" {
+            if from != ScalarType::Bool && self.source_language != "Rust" {
                 self.line(&format!("snez {reg}, {reg}"));
             }
             return;
@@ -7955,6 +8357,7 @@ without a cast; write ({}) if you mean it",
                         walk_stmts(body, f)?;
                     }
                     Stmt::Return(Some(e), _, _) => walk_expr(e, f)?,
+                    Stmt::Print(print) => print.values().try_for_each(|e| walk_expr(e, f))?,
                     _ => {}
                 }
             }
@@ -8012,6 +8415,7 @@ fn prescan(
             ScalarType::Int(IntTy { bits: IntTy::LONG, .. }) if rv64 => 8,
             ScalarType::Int(IntTy { bits, .. }) if bits != IntTy::LONG => i32::from(bits / 8),
             ScalarType::Ptr(..) if rv64 => 8,
+            ScalarType::Byte => 1,
             _ => 4,
         }
     };
@@ -8100,6 +8504,108 @@ function, use a different name"
     Ok(())
 }
 
+fn declares_bool(statements: &[Stmt]) -> bool {
+    statements.iter().any(|s| match s {
+        Stmt::Decl(_, _, b, _) | Stmt::DeclArray(_, _, _, b, _, _) => b.declared_type == Some(ScalarType::Bool),
+        Stmt::If(_, a, b, _) => declares_bool(a) || declares_bool(b),
+        Stmt::While(_, body, _) | Stmt::For(_, _, _, body, _) => declares_bool(body),
+        _ => false,
+    })
+}
+
+/// C++ has a bool as well; Rust keeps bools and numbers apart.
+fn reject_bool(unit: &Unit, from: &str, to: &str) -> Result<(), TranslateError> {
+    if from != "C" {
+        return Ok(());
+    }
+    let first = unit.funcs.iter().find(|f| f.return_type == ScalarType::Bool || f.param_types.contains(&ScalarType::Bool) || declares_bool(&f.body));
+    match first {
+        Some(f) => Err(TranslateError::new(f.line, format!("unsupported: '{}' uses bool, and translating that from C to {to} is not supported yet; use int", f.name))),
+        None => Ok(()),
+    }
+}
+
+/// Does a C program without pointers and structs have something that C++
+/// does not take as it is? A call to a function that comes later, a function
+/// that can end without a result, a list with a number that may not fit, or
+/// the size of a comparison.
+fn cpp_needs_more_than_words(unit: &Unit) -> bool {
+    fn ends(statements: &[Stmt]) -> bool {
+        statements.iter().any(|s| match s {
+            Stmt::Return(..) => true,
+            Stmt::If(_, a, _, p) if p.origin == IfOrigin::PlainBlock => ends(a),
+            Stmt::If(_, a, b, _) => ends(a) && ends(b),
+            _ => false,
+        })
+    }
+    fn sized(e: &Expr) -> bool {
+        match e {
+            Expr::Unary("sizeof", inner, _) => {
+                matches!(&**inner, Expr::Unary("!", _, _) | Expr::Binary("&&" | "||" | "==" | "!=" | "<" | "<=" | ">" | ">=", _, _, _))
+            }
+            Expr::Unary(_, inner, _) | Expr::Index(_, inner, _) => sized(inner),
+            Expr::Binary(_, a, b, _) => sized(a) || sized(b),
+            Expr::Assign(target, value, _, _) => sized(value) || matches!(&**target, LValue::Index(_, i, _) if sized(i)),
+            Expr::Call(_, arguments, _) => arguments.iter().any(sized),
+            Expr::Num(..) | Expr::Var(..) => false,
+        }
+    }
+    fn parts(statements: &[Stmt]) -> bool {
+        statements.iter().any(|s| match s {
+            Stmt::Decl(_, initial, _, _) => initial.iter().any(sized),
+            Stmt::DeclArray(_, _, initial, source, _, _) => {
+                let small = matches!(source.declared_type, Some(ScalarType::Int(_)));
+                initial.iter().any(|e| sized(e) || small && !matches!(e, Expr::Num(..)))
+            }
+            Stmt::Expr(e, _) | Stmt::Return(Some(e), _, _) => sized(e),
+            Stmt::If(c, a, b, _) => sized(c) || parts(a) || parts(b),
+            Stmt::While(c, body, _) => sized(c) || parts(body),
+            Stmt::For(initial, c, p, body, _) => {
+                initial.as_deref().is_some_and(|i| parts(std::slice::from_ref(i))) || c.iter().chain(p).any(sized) || parts(body)
+            }
+            Stmt::Print(print) => print.values().any(sized),
+            Stmt::Return(None, _, _) | Stmt::Break(_) | Stmt::Continue(_) => false,
+        })
+    }
+    if unit.funcs.iter().any(|f| f.origin != FunctionOrigin::Explicit) {
+        return false;
+    }
+    unit.funcs.iter().enumerate().any(|(at, function)| {
+        let later = unit.funcs[at + 1..].iter().any(|f| {
+            !unit.prototypes.iter().any(|p| p.name == f.name) && calls_function(&function.body, &f.name)
+        });
+        later || parts(&function.body) || function.name != "main" && function.return_type != ScalarType::Unit && !ends(&function.body)
+    })
+}
+
+/// Does anything here call `name`?
+fn calls_function(statements: &[Stmt], name: &str) -> bool {
+    fn within(e: &Expr, name: &str) -> bool {
+        match e {
+            Expr::Call(called, arguments, _) => called == name || arguments.iter().any(|a| within(a, name)),
+            Expr::Index(_, inner, _) | Expr::Unary(_, inner, _) => within(inner, name),
+            Expr::Binary(_, a, b, _) => within(a, name) || within(b, name),
+            Expr::Assign(target, value, _, _) => {
+                within(value, name) || matches!(&**target, LValue::Index(_, i, _) | LValue::Deref(i, _) if within(i, name))
+            }
+            Expr::Num(..) | Expr::Var(..) => false,
+        }
+    }
+    let one = |e: &Expr| within(e, name);
+    statements.iter().any(|s| match s {
+        Stmt::Decl(_, initial, _, _) => initial.iter().any(one),
+        Stmt::DeclArray(_, _, initial, _, _, _) => initial.iter().any(one),
+        Stmt::Expr(e, _) | Stmt::Return(Some(e), _, _) => one(e),
+        Stmt::If(c, a, b, _) => one(c) || calls_function(a, name) || calls_function(b, name),
+        Stmt::While(c, body, _) => one(c) || calls_function(body, name),
+        Stmt::For(initial, c, p, body, _) => {
+            initial.as_deref().is_some_and(|i| calls_function(std::slice::from_ref(i), name)) || c.iter().chain(p).any(one) || calls_function(body, name)
+        }
+        Stmt::Print(print) => print.values().any(one),
+        Stmt::Return(None, _, _) | Stmt::Break(_) | Stmt::Continue(_) => false,
+    })
+}
+
 /// Directions whose output language has no equivalent yet for C's wider
 /// integer types, casts and `sizeof` reject them with a clear error instead
 /// of silently changing the program's meaning.
@@ -8107,6 +8613,7 @@ fn reject_extended_types(unit: &Unit, from: &str, to: &str) -> Result<(), Transl
     fn bad_type(t: ScalarType) -> bool {
         matches!(t, ScalarType::Int(_))
     }
+    reject_bool(unit, from, to)?;
     fn expr(e: &Expr) -> Option<(usize, String)> {
         match e {
             Expr::Unary(op, inner, line) => {
@@ -8155,6 +8662,7 @@ fn reject_extended_types(unit: &Unit, from: &str, to: &str) -> Result<(), Transl
                     .or_else(|| step.as_ref().and_then(expr))
                     .or_else(|| stmts(body)),
                 Stmt::Return(Some(e), _, _) => expr(e),
+                Stmt::Print(print) => print.values().find_map(expr),
                 _ => None,
             };
             if found.is_some() {
@@ -8215,7 +8723,7 @@ fn source_element_type(statement: &Stmt) -> ScalarType {
 
 fn rust_range_end(condition: &Option<Expr>) -> Option<&Expr> {
     match condition {
-        Some(Expr::Binary("<", _, end, _)) => Some(end),
+        Some(Expr::Binary("<" | "<=", _, end, _)) => Some(end),
         _ => None,
     }
 }
@@ -8235,16 +8743,23 @@ fn expression_scalar_type(
         Expr::Unary("!", value, _) if source_language == "Rust" => {
             expression_scalar_type(value, bindings, return_types, source_language)
         }
+        Expr::Unary(operator, value, _) if source_language == "Rust" => match cast_target(operator) {
+            Some(value_type) => value_type,
+            None if *operator == "as usize" => ScalarType::I32,
+            None => expression_scalar_type(value, bindings, return_types, source_language),
+        },
         Expr::Unary(_, _, _) => ScalarType::I32,
-        Expr::Binary(operator, left, _, _) => match *operator {
+        Expr::Binary(operator, left, right, _) => match *operator {
             "&&" | "||" | "==" | "!=" | "<" | "<=" | ">" | ">="
                 if matches!(source_language, "Rust" | "C++") =>
             {
                 ScalarType::Bool
             }
-            "&" | "|" | "^" if source_language == "Rust" => {
-                expression_scalar_type(left, bindings, return_types, source_language)
+            // A number without a type of its own takes that of the other side.
+            _ if source_language == "Rust" && matches!(&**left, Expr::Num(_, ScalarType::I32, _)) && !matches!(*operator, "<<" | ">>") => {
+                expression_scalar_type(right, bindings, return_types, source_language)
             }
+            _ if source_language == "Rust" => expression_scalar_type(left, bindings, return_types, source_language),
             _ => ScalarType::I32,
         },
         Expr::Assign(target, _, _, _) => match &**target {
@@ -8678,7 +9193,7 @@ mod tests {
 
     #[test]
     fn cpp_string_and_character_literals_fail_gracefully() {
-        assert_cpp_rejected("int main() { return \"text\"; }", 1, "string/char literals");
+        assert_cpp_rejected("int main() { return \"text\"; }", 1, "text in quotes can only be printed");
         // Character literals became part of the C/C++ subset (type int).
         assert_eq!(run_cpp("int main() { return 'x'; }"), 120);
     }
@@ -8695,10 +9210,11 @@ mod tests {
     #[test]
     fn cpp_preprocessor_and_standard_library_fail_gracefully() {
         assert_cpp_rejected(
-            "#include <iostream>\nint main() { return 0; }",
+            "#include <vector>\nint main() { return 0; }",
             1,
-            "preprocessor",
+            "#include <vector>",
         );
+        assert_eq!(run_cpp("#include <iostream>\nint main() { return 5; }"), 5);
         assert_cpp_rejected("int main() { return std::abs(1); }", 1, "standard library");
     }
 
@@ -9194,7 +9710,8 @@ mod tests {
 
     #[test]
     fn rust_macros_and_standard_library_paths_fail_gracefully() {
-        assert_rust_rejected("fn main() { println!(1); }", 1, "macros");
+        assert_rust_rejected("fn main() { vec!(1); }", 1, "macros");
+        assert_rust_rejected("fn main() { println!(1); }", 1, "must be text in quotes");
         assert_rust_rejected(
             "fn main() -> i32 { return std::cmp::max(1, 2); }",
             1,
@@ -9224,11 +9741,11 @@ mod tests {
     #[test]
     fn rust_string_and_character_literals_fail_gracefully() {
         assert_rust_rejected(
-            "fn main() { let text = \"hello\"; }",
+            "fn main() { let text = \"hello\"; let other = text; }",
             1,
-            "string/char literals",
+            "text can only be printed",
         );
-        assert_rust_rejected("fn main() { let letter = 'x'; }", 1, "string/char literals");
+        assert_rust_rejected("fn main() { let letter = 'x'; let n = letter + 1; }", 1, "char");
     }
 
     #[test]
@@ -9271,15 +9788,65 @@ mod tests {
     #[test]
     fn rust_unsupported_ranges_fail_gracefully() {
         assert_rust_rejected(
-            "fn main() -> i32 { for value in 0..=4 { return value; } return 0; }",
-            1,
-            "inclusive ranges",
-        );
-        assert_rust_rejected(
             "fn main() -> i32 { let range = 0..4; return 0; }",
             1,
             "ranges are only supported",
         );
+    }
+
+    #[test]
+    fn rust_inclusive_ranges_count_the_end_as_well() {
+        for (source, want) in [
+            ("fn main() -> i32 { let mut t = 0; for i in 1..=5 { t += i; } return t; }", 15),
+            ("fn main() -> i32 { let mut t = 0; for i in 3..=2 { t += i; } return t; }", 0),
+            // The end is the largest i32: the loop must still end.
+            ("fn main() -> i32 { let mut t = 0; for i in 2147483645..=2147483647 { if i == 2147483646 { continue; } t += 1; } return t; }", 2),
+            ("fn main() -> i32 { let end = 2147483647; let mut t = 0; for i in 2147483646..=end { t += i - 2147483640; } return t; }", 13),
+        ] {
+            assert_eq!(run_rust(source), want, "{source}");
+            assert_eq!(run_rust64(source), want, "{source}");
+            let c = rust_to_c(source).unwrap();
+            assert_eq!(run_c(&c), want, "{c}");
+        }
+    }
+
+    #[test]
+    fn rust_main_can_end_with_the_answer_of_a_function() {
+        let source = "fn answer() -> i32 {\n    return 42;\n}\n\nfn main() {\n    std::process::exit(answer());\n}\n";
+        assert_eq!(run_rust(source), 42);
+        assert_eq!(run_rust64(source), 42);
+        for other in [
+            "fn main() { std::process::exit(4); }",
+            "fn a() -> i32 { 1 } fn main() { let x = 1; std::process::exit(a()); }",
+            "fn a() -> i32 { 1 } fn b() { std::process::exit(a()); } fn main() { b(); }",
+        ] {
+            assert_rust_rejected(other, 1, "std::process::exit can only be the one line of main");
+        }
+    }
+
+    #[test]
+    fn rust_unsigned_types_and_wrapping_methods_execute() {
+        for (source, want) in [
+            ("fn main() -> i32 { let a: u32 = 4000000000; let b = a / 3; return (b >> 4) as i32; }", (4_000_000_000u32 / 3 >> 4) as i32),
+            ("fn main() -> i32 { let mut b: u8 = 250; b = b.wrapping_add(10); return b as i32; }", 4),
+            ("fn main() -> i32 { let x = 2147483647; return x.wrapping_add(1); }", i32::MIN),
+            ("fn main() -> i32 { let x = 1; let n = 35; return x.wrapping_shl(n as u32); }", 8),
+            ("fn main() -> i32 { let v: [u8; 3] = [200, 100, 7]; let i = 2; return v[0] as i32 + v[i as usize] as i32; }", 207),
+            ("fn main() -> i32 { let x: i32 = -2147483647 - 1; return x.wrapping_neg(); }", i32::MIN),
+        ] {
+            assert_eq!(run_rust(source), want, "{source}");
+            assert_eq!(run_rust64(source), want, "{source}");
+            let c = rust_to_c(source).unwrap_or_else(|e| panic!("{source}: {}", e.message));
+            assert_eq!(run_c(&c), want, "{c}");
+        }
+        for (source, why) in [
+            ("fn main() -> i32 { let a: u32 = 1; let b: i32 = 2; return (a + b) as i32; }", "i32"),
+            ("fn main() -> i32 { let a: u8 = 1; let b: u8 = 2; return (a + b) as i32; }", "turn the value into an i32 first"),
+            ("fn main() -> i32 { let a: u8 = 300; return 0; }", "u8"),
+            ("fn main() -> i32 { let a: u32 = 1; return a; }", "u32"),
+        ] {
+            assert_rust_rejected(source, 1, why);
+        }
     }
 
     #[test]
@@ -9825,7 +10392,7 @@ mod tests {
 
     #[test]
     fn source_translators_preserve_rejection_diagnostics() {
-        let c_error = c_to_cpp("int main() {\nint *value;\nreturn 0;\n}").unwrap_err();
+        let c_error = c_to_rust("int main() {\nint *value;\nreturn 0;\n}").unwrap_err();
         assert_eq!(c_error.line, 2);
         assert!(c_error.message.contains("pointers"), "{}", c_error.message);
 
@@ -9977,9 +10544,9 @@ mod tests {
     fn c_stdlib_fails_gracefully() {
         let err = c_to_asm("int main() { return printf(1); }").unwrap_err();
         assert!(err.message.contains("printf"), "message: {}", err.message);
-        let err = c_to_asm("#include <stdio.h>\nint main() { return 0; }").unwrap_err();
+        let err = c_to_asm("#include <math.h>\nint main() { return 0; }").unwrap_err();
         assert!(
-            err.message.contains("preprocessor"),
+            err.message.contains("#include <math.h>"),
             "message: {}",
             err.message
         );

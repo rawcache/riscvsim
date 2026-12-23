@@ -1,0 +1,24 @@
+ sum.c   cycle 56 of 119, line 4
+ ╭─ C ────────────────────────────────────────────────────╮
+ │    3      for (int i = 1; i <= 5; i++) {               │
+ │ ❯  4          sum += i;                                │
+ │    5      }                                            │
+ ╰────────────────────────────────────────────────────────╯
+ ╭─ RISC-V ─ Registers ─ Memory ──────────────────────────╮
+ │   lw    t1, 36(sp)   # i                               │
+ │ ❯ add   t0, t0, t1                                     │
+ ╰────────────────────────────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────╮
+ │  Fetch        lw t0, 36(sp)                            │
+ │  Decode       sw t0, 32(sp)                            │
+ │  Execute      add t0, t0, t1                           │
+ │  Memory       empty                                    │
+ │  Write back   lw t1, 36(sp)                            │
+ ╰────────────────────────────────────────────────────────╯
+    add works out 3 + 3 for line 4. It gets t1 = 3 straight
+    from the lw ahead of it.
+    sum 3     i 3
+ ──────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────
+  Enter next line   → one cycle   ← back   / commands

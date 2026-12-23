@@ -1,4 +1,4 @@
-riscvsim v0.3.1 · RISC-V (RV32IM / RV64IM) 5-stage pipeline simulator
+riscvsim v0.4.0 · RISC-V (RV32IM / RV64IM) 5-stage pipeline simulator
 
 Usage
   riscvsim                      interactive session (on a terminal)

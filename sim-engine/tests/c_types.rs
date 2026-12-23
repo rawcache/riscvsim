@@ -294,10 +294,21 @@ fn rust_directions_reject_wider_c_types_clearly() {
         "int main() { return sizeof(int); }",
         "unsigned f(unsigned x) { return x; } int main() { return f(1); }",
     ] {
+        // From C these have a Rust type, up to 32 bits.
+        let rust = sim_engine::c_to_rust(src).unwrap_or_else(|e| panic!("{src}: {}", e.message));
+        let want = support::run_asm32(&sim_engine::c_to_asm(src).unwrap());
+        assert_eq!(support::run_asm32(&sim_engine::rust_to_asm(&rust).unwrap()), want, "{rust}");
+        let err = sim_engine::cpp_to_rust(src).unwrap_err();
+        assert!(err.message.contains("from C++ to Rust"), "{src}: {}", err.message);
+    }
+    for src in [
+        "int main() { long c = 1; return c; }",
+        "int main() { return (long long)5; }",
+        "int main() { return sizeof(long); }",
+        "unsigned long f(unsigned x) { return x; } int main() { return f(1); }",
+    ] {
         let err = sim_engine::c_to_rust(src).unwrap_err();
         assert!(err.message.contains("from C to Rust is not supported yet"), "{src}: {}", err.message);
         assert_eq!(err.line, 1);
-        let err = sim_engine::cpp_to_rust(src).unwrap_err();
-        assert!(err.message.contains("from C++ to Rust"), "{src}: {}", err.message);
     }
 }

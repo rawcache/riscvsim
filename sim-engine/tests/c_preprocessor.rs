@@ -47,7 +47,9 @@ fn line_numbers_survive_preprocessing() {
 #[test]
 fn preprocessor_errors_are_clear() {
     let cases = [
-        ("#include <stdio.h>\nint main() { return 0; }", 1, "no header files"),
+        ("#include <math.h>\nint main() { return 0; }", 1, "use only stdio.h"),
+        ("#include \"mine.h\"\nint main() { return 0; }", 1, "mine.h"),
+        ("#include\nint main() { return 0; }", 1, "needs the name of a header"),
         ("#pragma once\nint main() { return 0; }", 1, "supported are #define"),
         ("#if 1\nint main() { return 0; }\n", 1, "no matching #endif"),
         ("#endif\nint main() { return 0; }", 1, "without a matching #if"),

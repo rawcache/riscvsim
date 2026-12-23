@@ -20,8 +20,12 @@
 </p>
 
 <p align="center">
-  <img src="assets/demo.svg" width="760" alt="A terminal running riscvsim: the start screen with the logo banner and the version, then the first cycle of riscvsim demo, which lists five instructions and shows the first one being fetched.">
+  <img src="assets/terminal.svg" width="760" alt="riscvsim stepping through a three-line program: the current line, the registers and the five pipeline stages change each cycle.">
 </p>
+
+Write a small program in C, C++, Rust or RISC-V, then watch a processor run it one step at a time. riscvsim shows where every instruction is, which registers change, and says in plain words why an instruction has to wait.
+
+It runs in your terminal, works offline and needs no account.
 
 ## Install
 
@@ -37,27 +41,51 @@ brew install rawcache/riscvsim/riscvsim
 curl -fsSL https://studyriscv.com/install.sh | sh
 ```
 
+<details>
+<summary><b>Windows, or download it yourself</b></summary>
+
 **Windows PowerShell** (there is no prebuilt Windows binary yet, so this builds from source and needs Rust and Git)
 
 ```powershell
 irm https://studyriscv.com/install.ps1 | iex
 ```
 
-Check it works: `riscvsim --version`
+Downloads for macOS and Linux, with checksums, are on the [releases page](../../releases).
 
-Prebuilt archives and their checksums are on the [releases page](../../releases).
+</details>
 
 ## Quick start
 
 ```sh
-riscvsim demo
+riscvsim
 ```
 
-Follow six short lessons that move real instructions through the pipeline one cycle at a time. No input file is needed.
+Choose **Step through an example** and press **Enter** to move forward. There is nothing to memorize: the bottom line always shows the keys you can use.
 
-### Run your first program
+| Key | What it does |
+| --- | --- |
+| `Enter` | Move to the next line or instruction |
+| `←` | Go back |
+| `Space` | Play or pause |
+| `Tab` | Switch between RISC-V, registers, memory and other languages |
+| `/` | See every command |
 
-Save these three instructions as `sum.s`. The first two put 10 and 20 into registers. The third adds them and writes 30 to `t2`.
+To open your own file, run `riscvsim tui sum.c`. It also takes `.cpp`, `.rs` and `.s`.
+
+New to processors? `riscvsim demo` teaches the pipeline in [six short lessons](cli/docs/lessons.md).
+
+<details>
+<summary>See lesson 1</summary>
+
+<p align="center">
+  <img src="assets/demo.svg" width="760" alt="riscvsim demo in a terminal: lesson 1 lists five instructions and shows the first one being fetched.">
+</p>
+
+</details>
+
+## Run a program and check the answer
+
+Save this as `sum.s`. It adds 10 and 20.
 
 ```asm
 addi t0, zero, 10
@@ -83,90 +111,59 @@ riscvsim run sum.s
   7 cycles · 3 instructions · CPI 2.33 · 0 stalls · 0 mispredictions
 ```
 
-Read the row marked with a dot for each changed register. Here `x7` and `t2` name the same register. Its value is `0x0000001e` in hexadecimal and 30 in decimal.
-
-Add `--expect` to check final registers. You can repeat the flag, and the exit code is 0 only if every check matches (1 if any does not).
+Add `--expect` to test a result. It is handy for homework and scripts: the exit code is 0 only if every check matches (1 if any does not).
 
 ```sh
 riscvsim run sum.s --expect t2=30
 ```
 
+The last line is then:
+
 ```text
-✓ sum.s · 3 instructions · RV32IM 5-stage pipeline
-
-  reg  abi   hex            decimal
-  x2   sp    0x7ffffffc  2147483644
-● x5   t0    0x0000000a          10
-● x6   t1    0x00000014          20
-● x7   t2    0x0000001e          30
-  ● changed by the program; other rows kept their starting value
-
-✓ program complete
-  7 cycles · 3 instructions · CPI 2.33 · 0 stalls · 0 mispredictions
-
 ✓ t2 = 30
 ```
 
-### Step through the same program
+## Languages
 
-Run `riscvsim serve sum.s` to open the program in a local browser. Press **Step** once to fetch the first instruction. Use **Back** to undo a cycle, **Run** to finish and **Reset** to start over. Stop the server with **Ctrl+C** in the terminal.
+riscvsim translates code itself, so you do not need a compiler.
 
-For a terminal view, run `riscvsim tui sum.s`. Press **S** to skip the tour or **Enter** at the welcome prompt. Use **→** and **←** to move one cycle at a time, **Space** to run or pause, **R** to reset and **Q** to quit.
+| From | To |
+| --- | --- |
+| C, C++ and Rust | RISC-V (32-bit or 64-bit), and each other |
+| 32-bit RISC-V | C |
 
-To run with 64-bit registers, use `riscvsim run sum.s --xlen=64 --expect t2=30`.
+```sh
+riscvsim translate --from c --to rv32 sum.c
+```
+
+Each language is a teaching subset, not the whole language. Printing works with `printf`, `std::cout` and `println!`. When something is not supported, riscvsim names the line and the reason instead of guessing. See [what each language supports](cli/docs/limits.md#translation-subsets).
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `run` | Run a program and show changed registers and pipeline statistics |
-| `run --expect` | Check a result such as `--expect a0=55` and return a failing exit code for a mismatch |
-| `demo` | Six short lessons on the pipeline, cycle by cycle (`--list` shows them) |
-| `tui` | Step through the pipeline and rewind in your terminal |
-| `translate` | Translate a documented subset of C, C++ and Rust to RV32 or RV64 assembly, and lift RV32 assembly back to C |
-| `serve` | Open the simulator in your browser without an account |
-| `mcp` | An MCP server that lets an AI agent assemble, run and check programs |
-| `doctor` | Check the install, copies on PATH and updates |
+| *(none)* | Open riscvsim and choose what to do |
+| `tui` | Open a file and step through it |
+| `run` | Run a program and show the registers it changed |
+| `demo` | Six short lessons on the pipeline |
+| `translate` | Turn one language into another |
+| `serve` | Open the simulator in your browser, from your own computer |
+| `mcp` | Let an AI agent run and check RISC-V programs |
+| `doctor` | Check your install and look for updates |
 | `completions` | Tab completion for bash, zsh or fish |
-| *(none)* | `riscvsim` on its own opens the interactive session |
 
-Every command has `--help` with examples. Use `--xlen=64` with `run`, `tui` or `serve` for 64-bit registers. Colors turn off with `NO_COLOR=1`, `--no-color` or when output is piped.
-
-### Assembly to C
-
-`riscvsim translate --from rv32 --to c prog.s` lifts RV32 assembly to C that
-the C translator compiles back to a program with the same result. The C goes
-to stdout. A function it cannot express (a computed jump, say) is kept whole
-as commented assembly, each warning goes to stderr with its line, and the
-exit code is 3 instead of 0.
-
-```sh
-riscvsim translate --from c --to rv32 add.c -o add.s
-riscvsim translate --from rv32 --to c add.s
-```
-
-```c
-int main() {
-    int a = 7;
-    int b = 5;
-    return a + b;
-}
-```
-
-A program with no `main` that returns (the simulator's style, ending in `ecall`
-or running off its end) keeps every register it writes as a local of the same
-name, such as `int t0 = 5;`, and ends with a comment listing the registers it
-leaves set. RV64 assembly (`--from rv64 --to c`) still gives annotated pseudocode.
+Every command has `--help` with examples. Add `--xlen=64` for 64-bit registers.
 
 ## Use with AI agents
 
-`riscvsim mcp` is a Model Context Protocol server, so a coding agent can assemble, run and check RISC-V programs on the same engine as `riscvsim run`, on your computer, with nothing uploaded. The quickest setup is to paste this prompt into your agent:
+`riscvsim mcp` lets a coding agent assemble, run and check RISC-V programs on your computer. Nothing is uploaded. Paste this into your agent:
 
 ```text
 Set up studyriscv for me. Follow the instructions at studyriscv.com/docs/setup.md
 ```
 
-Or connect it yourself.
+<details>
+<summary><b>Set it up by hand</b></summary>
 
 **Claude Code**
 
@@ -188,59 +185,48 @@ args = ["mcp"]
 "riscvsim": { "command": "riscvsim", "args": ["mcp"] }
 ```
 
-The server has three tools:
-
-- `assemble`: assemble a program, or show its errors with line numbers
-- `run`: run it and return the final registers, cycles, CPI, stalls and flushes
-- `check`: compare final registers with expected values, like `--expect`
+</details>
 
 ## What it simulates
 
-This is a teaching simulator for assembly source. It models one five-stage pipeline. It does not boot an operating system or load ELF binaries. See [supported instructions and limits](cli/docs/limits.md).
+riscvsim models one processor with a classic five-stage pipeline. It supports the RV32IM and RV64IM instruction sets: whole-number math, memory, branches, multiply and divide.
 
 | Stage | What happens |
 | --- | --- |
-| IF | Fetch the instruction at the program counter. |
-| ID | Decode the instruction and read its source registers. |
-| EX | Compute a result or address, or decide where a branch goes. |
-| MEM | Read or write data memory for a load or store. |
-| WB | Write the result to the destination register and retire the instruction. |
+| IF | Fetch the next instruction |
+| ID | Decode it and read its registers |
+| EX | Do the math, or decide where a branch goes |
+| MEM | Read or write memory |
+| WB | Write the result to a register |
 
-The three instructions in `sum.s` take seven cycles. The first needs five cycles to reach WB. The next two finish one cycle apart because their stages overlap. Cycles per instruction (CPI) is 7 divided by 3, or 2.33.
+<details>
+<summary><b>Exact behavior and numbers</b></summary>
 
-- **Instruction sets.** RV32IM (the default) and RV64IM (`--xlen=64`): the base integer instructions plus multiply and divide, with the common pseudo-instructions.
-- **Pipeline.** Five stages: IF, ID, EX, MEM, WB. Forwarding lets the add in `sum.s` use both inputs before they have both reached WB.
-- **Load-use stalls.** An instruction that needs a value loaded by the instruction right before it waits 1 cycle (a load-use stall).
-- **Branch prediction and flushes.** Branches and jumps resolve in EX. A wrong guess throws away the 2 instructions fetched behind it, a 2-cycle penalty. The predictor is a 16-entry direct-mapped branch target buffer with a 2-bit counter per entry.
-- **Statistics.** Every run reports cycles, instructions, CPI, stalls and mispredictions, counted cycle by cycle.
-- **Memory.** Code starts at `0x00000000` and data (`.data`) at `0x10000000`. The stack pointer starts at `0x7ffffffc` on RV32 and `0x7ffffff0` on RV64. A run stops after 1,000,000 cycles unless `--limit N` says otherwise.
+- **Pipeline.** Five stages: IF, ID, EX, MEM, WB. Forwarding passes a result straight to the instruction that needs it.
+- **Waiting for memory.** An instruction that needs a value loaded by the one right before it waits 1 cycle (a load-use stall).
+- **Branches.** Branches and jumps are decided in EX. A wrong guess throws away the 2 instructions fetched behind it, a 2-cycle penalty. The predictor is a 16-entry direct-mapped branch target buffer with a 2-bit counter per entry.
+- **Memory.** Code starts at `0x00000000` and data (`.data`) at `0x10000000`. The stack pointer starts at `0x7ffffffc` on RV32 and `0x7ffffff0` on RV64.
+- **Limit.** A run stops after 1,000,000 cycles unless you pass `--limit N`.
 
-### When execution stops
+</details>
 
-- A program finishes when it runs off the end of the instruction list or retires `ecall`. Here `ecall` ends execution without performing a system call. An `ebreak` stops at a breakpoint.
-- For a misaligned jump, check that the destination is a multiple of four bytes. Earlier instructions can finish, but the faulting jump does not write its return address.
-- For a cycle limit, check the loop counter and exit branch before increasing `--limit`. For a memory error, inspect the base register and offset on the reported line.
+It is made for learning, so it does not boot an operating system, load compiled programs or make system calls. See [all supported instructions and limits](cli/docs/limits.md).
 
-The [hosted simulator](https://studyriscv.com) runs the engine as WebAssembly. With `riscvsim serve`, the CLI runs the engine locally and the browser displays its state.
+The same engine runs the free lessons and simulator at [studyriscv.com](https://studyriscv.com).
 
 ## Build from source
 
-Install a stable Rust toolchain from [rustup.rs](https://rustup.rs). Run these commands from the repository root to build the CLI and test all three Rust projects.
+You need a stable [Rust toolchain](https://rustup.rs).
 
 ```sh
-cargo build --release --locked --manifest-path cli/Cargo.toml
-cargo test --locked --manifest-path sim-engine/Cargo.toml
-cargo test --locked --manifest-path cli/Cargo.toml
-cargo test --locked --manifest-path rust-core/Cargo.toml
+cargo install --path cli
 ```
 
-The binary lands in `cli/target/release/riscvsim`. To build it and put it on your PATH in one step, run `cargo install --path cli`.
-
-See the [testing guide](cli/docs/testing.md) for randomized stress tests, browser controls and WebAssembly checks.
+See [how the code is organized](cli/docs/architecture.md) and [how it is tested](cli/docs/testing.md).
 
 ## Contributing
 
-Issues and pull requests are welcome; open an issue on the [issues page](../../issues), and see [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md) for the setup and the checklist. Before a pull request, run `cargo test` in `cli`, `sim-engine` and `rust-core`. Please report security problems privately, as described in [`.github/SECURITY.md`](.github/SECURITY.md).
+Bug reports, lesson fixes and small pull requests are welcome. Start with an [issue](../../issues) or the [contributing guide](.github/CONTRIBUTING.md). Please report security problems [privately](.github/SECURITY.md).
 
 ## License
 

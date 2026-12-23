@@ -145,18 +145,19 @@ fn unsupported_pointer_forms_are_rejected_clearly() {
 }
 
 #[test]
-fn source_translations_reject_memory_features_clearly() {
+fn memory_features_reach_cpp_and_rust_rejects_them_clearly() {
     for src in [
         "int main() { int x = 1; int *p = &x; return *p; }",
         "int g = 1; int main() { return g; }",
         "int main() { char *s = \"x\"; return s[0]; }",
     ] {
-        for (to, result) in [("C++", sim_engine::c_to_cpp(src)), ("Rust", sim_engine::c_to_rust(src))] {
-            let err = result.expect_err(src);
-            assert!(err.message.contains(&format!("from C to {to} is not supported yet")), "{src}: {}", err.message);
-            assert!(err.message.contains("pointers, globals and strings"), "{}", err.message);
-            assert_eq!(err.line, 1);
-        }
+        let err = sim_engine::c_to_rust(src).expect_err(src);
+        assert!(err.message.contains("from C to Rust is not supported yet"), "{src}: {}", err.message);
+        assert!(err.message.contains("pointers, globals and strings"), "{}", err.message);
+        assert_eq!(err.line, 1);
+        // C++ has all of these; only the string needs a cast.
+        let cpp = sim_engine::c_to_cpp(src).unwrap_or_else(|e| panic!("{src}: {}", e.message));
+        assert!(cpp.contains(&src.replace("= \"x\"", "= (char *)\"x\"")), "{cpp}");
     }
     // C++ and Rust still reject pointers with their historical messages
     assert!(sim_engine::cpp_to_asm("int main() { int x = 1; int *p = &x; return 0; }").unwrap_err().message.contains("pointer"));

@@ -1,0 +1,29 @@
+            sum.c                                                          cycle 56 of 119
+            C, 30 instructions                                    ━━━━━━━━━━━━━━━━━━━━━━━━
+            line 4
+
+
+ ╭─ C ────────────────────────────────────────╮ ╭─ RISC-V ─ Registers ─ Memory ───────────╮
+ │                                            │ │                                         │
+ │    1  int main() {                         │ │   xori  t0, t0, 1                       │
+ │    2      int sum = 0;                     │ │   beqz  t0, for_end_3                   │
+ │    3      for (int i = 1; i <= 5; i++) {   │ │   lw    t0, 32(sp)   # sum              │
+ │ ❯  4          sum += i;                    │ │   lw    t1, 36(sp)   # i                │
+ │    5      }                                │ │ ❯ add   t0, t0, t1                      │
+ │    6      return sum;                      │ │   sw    t0, 32(sp)   # sum              │
+ │    7  }                                    │ │   lw    t0, 36(sp)   # i                │
+ │                                            │ │   mv    t1, t0                          │
+ │                                            │ │   li    t2, 1                           │
+ ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────────────────────────────────────╮
+ │  Fetch          → Decode         → Execute        → Memory         → Write back        │
+ │  lw t0, 36(sp)    sw t0, 32(sp)    add t0, t0, t1   empty            lw t1, 36(sp)     │
+ ╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+    add works out 3 + 3 for line 4. It gets t1 = 3 straight from the lw ahead of it.
+    sum 3     i 3
+
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  Enter next line   → one cycle   ← back   Space play   Tab next view   / commands

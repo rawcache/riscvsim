@@ -78,7 +78,7 @@ fn cpp_keeps_its_limits_on_structs() {
     }
 }
 
-/// Translating to Rust (or between C and C++ source) stops at the first
+/// Translating to Rust (or from C++ to C) stops at the first
 /// enum, struct, union or typedef with its line and a pointer to the
 /// supported list.
 #[test]
@@ -87,7 +87,6 @@ fn translating_user_types_to_rust_fails_with_a_line() {
     for (direction, result, to) in [
         ("c to rust", sim_engine::c_to_rust(src), "Rust"),
         ("cpp to rust", sim_engine::cpp_to_rust(src), "Rust"),
-        ("c to cpp", sim_engine::c_to_cpp(src), "C++"),
         ("cpp to c", sim_engine::cpp_to_c(src), "C"),
     ] {
         let e = result.expect_err(direction);
@@ -96,6 +95,8 @@ fn translating_user_types_to_rust_fails_with_a_line() {
         assert!(e.message.contains("subset list"), "{direction}: {}", e.message);
         assert!(e.message.contains(&format!("to {to} is not supported yet")), "{direction}: {}", e.message);
     }
+    // C++ has the same structs.
+    assert!(sim_engine::c_to_cpp(src).unwrap().contains(src));
     let enums = "enum Color { RED, GREEN };\nint main() { return GREEN; }\n";
     let e = sim_engine::c_to_rust(enums).unwrap_err();
     assert_eq!(e.line, 1);

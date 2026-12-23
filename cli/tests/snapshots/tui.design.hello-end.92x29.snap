@@ -1,0 +1,29 @@
+            hello.c                                                         cycle 57 of 57
+            C, 32 instructions                                    ━━━━━━━━━━━━━━━━━━━━━━━━
+            Done
+
+
+ ╭─ C ────────────────────────────────────────╮ ╭─ Output ─ RISC-V ─ Registers ─ Memory ──╮
+ │                                            │ │                                         │
+ │    1  #include <stdio.h>                   │ │  Hello!                                 │
+ │    2                                       │ │  Next year you will be 21.              │
+ │    3  int main() {                         │ │                                         │
+ │    4      int age = 20;                    │ │                                         │
+ │    5      printf("Hello!\n");              │ │                                         │
+ │    6      printf("Next year you will be…   │ │                                         │
+ │    7      return 0;                        │ │                                         │
+ │    8  }                                    │ │                                         │
+ │                                            │ │                                         │
+ ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────╯
+ ╭─ Result ───────────────────────────────────────────────────────────────────────────────╮
+ │  It printed:                                                                           │
+ │    Hello!                                                                              │
+ │    Next year you will be 21.                                                           │
+ │  31 instructions ran in 57 cycles. It never waited for memory and guessed 3 branches   │
+ │  wrong.                                                                                │
+ │  Next: /to cpp to see it in C++, or /examples for another program                      │
+ ╰────────────────────────────────────────────────────────────────────────────────────────╯
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  Enter start over   Space replay   Tab next view   / commands

@@ -1,0 +1,24 @@
+            add-forward.s                                         cycle 7 of 7
+            RISC-V, 3 instructions                        ━━━━━━━━━━━━━━━━━━━━
+            Done
+
+
+ ╭─ RISC-V ─────────────────────────────╮ ╭─ Registers ─ Memory ─ C ──────────╮
+ │    1  # each add uses the previous…  │ │  t0    5                          │
+ │    2  addi t0, zero, 5               │ │  t1    8                          │
+ │    3  addi t1, t0, 3                 │ │  t2    0 → 13   the answer        │
+ │    4  add  t2, t1, t0                │ │                                   │
+ │                                      │ │                                   │
+ │                                      │ │                                   │
+ ╰──────────────────────────────────────╯ ╰───────────────────────────────────╯
+ ╭─ Result ───────────────────────────────────────────────────────────────────╮
+ │  t2 is 13.                                                                 │
+ │  3 instructions ran in 7 cycles, with no waiting.                          │
+ │  Next: /to c to see it in C, or /examples for another program              │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+
+
+ ──────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────
+  Enter start over   Space replay   Tab next view   / commands

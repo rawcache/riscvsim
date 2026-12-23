@@ -37,7 +37,7 @@ impl std::fmt::Display for XlenConvertError {
 
 impl std::error::Error for XlenConvertError {}
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct SourceLine {
     line: usize,
     labels: Vec<String>,
@@ -320,7 +320,8 @@ pub fn rv32_to_rv64(source: &str) -> Result<String, XlenConvertError> {
         "# Converted by studyriscv: RV32IM to RV64IM\n\
          # RV64 word operations preserve RV32 wraparound and signed values.\n",
     );
-    for line in parse_source(source) {
+    let lines = parse_source(source);
+    for line in lines.iter().cloned() {
         reject_numeric_control_target(&line)?;
         emit_labels(&mut output, &line.labels);
         let Some(mnemonic) = line.mnemonic.as_deref() else {
@@ -461,13 +462,24 @@ pub fn rv32_to_rv64(source: &str) -> Result<String, XlenConvertError> {
                 ];
                 emit(&mut output, "subw", &converted);
             }
+            // Hex and unsigned printing show the whole register. A 32-bit
+            // value sits there with its sign copied into the upper half, so
+            // that half is cleared for the print and put back after it.
+            "ecall" if prints_unsigned(&lines, line.line) => {
+                let a0 = "a0".to_string();
+                emit(&mut output, "slli", &[a0.clone(), a0.clone(), "32".to_string()]);
+                emit(&mut output, "srli", &[a0.clone(), a0.clone(), "32".to_string()]);
+                emit(&mut output, "ecall", &[]);
+                emit(&mut output, "addiw", &[a0.clone(), a0, "0".to_string()]);
+            }
+            "ecall" => emit(&mut output, "ecall", &[]),
             "auipc" => {
                 let (rd, value) = rv32_auipc_value(&program, line.line)?;
                 emit(&mut output, "li", &[format!("x{rd}"), value.to_string()]);
             }
             "lui" | "jal" | "jalr" | "beq" | "bne" | "blt" | "bge" | "bltu" | "bgeu" | "lb"
             | "lh" | "lw" | "lbu" | "lhu" | "sb" | "sh" | "sw" | "slti" | "sltiu" | "slt"
-            | "sltu" | "ecall" | "ebreak" | "fence" | "fence.i" | "nop" | "mv" | "la" | "not"
+            | "sltu" | "ebreak" | "fence" | "fence.i" | "nop" | "mv" | "la" | "not"
             | "seqz" | "snez" | "sltz" | "sgtz" | "bgt" | "ble" | "bgtu" | "bleu" | "beqz"
             | "bnez" | "bltz" | "bgez" | "blez" | "bgtz" | "j" | "jr" | "ret" | "call" | "tail" => {
                 emit(&mut output, mnemonic, &line.operands)
@@ -481,6 +493,16 @@ pub fn rv32_to_rv64(source: &str) -> Result<String, XlenConvertError> {
         }
     }
     validate_generated64(output)
+}
+
+/// Is the `ecall` on this line one that prints `a0` in hex or as unsigned?
+/// Goes by the last line before it that puts a number in `a7`.
+fn prints_unsigned(lines: &[SourceLine], ecall: usize) -> bool {
+    let number = lines.iter().take_while(|l| l.line < ecall).filter(|l| {
+        l.mnemonic.as_deref() == Some("li") && matches!(l.operands.first().map(String::as_str), Some("a7" | "x17"))
+    });
+    let number = number.last().and_then(|l| parse_integer(l.operands.get(1)?));
+    number.is_some_and(|n| [crate::print::PRINT_HEX, crate::print::PRINT_UNSIGNED].contains(&(n as u64)))
 }
 
 fn narrow_rejection(line: &SourceLine, reason: &str) -> XlenConvertError {
@@ -525,7 +547,8 @@ pub fn rv64_to_rv32(source: &str) -> Result<String, XlenConvertError> {
         "# Converted by studyriscv: RV64IM to RV32IM\n\
          # The source passed strict 32-bit-safe narrowing validation.\n",
     );
-    for line in parse_source(source) {
+    let lines = parse_source(source);
+    for line in lines.iter().cloned() {
         reject_numeric_control_target(&line)?;
         emit_labels(&mut output, &line.labels);
         let Some(mnemonic) = line.mnemonic.as_deref() else {
@@ -614,6 +637,12 @@ pub fn rv64_to_rv32(source: &str) -> Result<String, XlenConvertError> {
                 return Err(narrow_rejection(
                     &line,
                     "the high half of a 64-bit product has no RV32 equivalent",
+                ))
+            }
+            "ecall" if prints_unsigned(&lines, line.line) => {
+                return Err(narrow_rejection(
+                    &line,
+                    "it prints all 64 bits of a0 in hex or as unsigned",
                 ))
             }
             "neg" => {

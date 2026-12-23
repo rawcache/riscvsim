@@ -6,8 +6,8 @@ The lessons are defined in [`cli/src/lessons.rs`](../src/lessons.rs);
 each one lists the register values it must end with, and the tests check
 them.
 
-See also: [architecture](architecture.md) · [testing](testing.md) ·
-[limits](limits.md) · [README](../../README.md#quick-start)
+See also: [architecture](architecture.md), [testing](testing.md),
+[limits](limits.md), [README](../../README.md#quick-start)
 
 ```sh
 riscvsim demo --list      # the list

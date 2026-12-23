@@ -1,5 +1,5 @@
 //! `riscvsim translate --annotate`: snapshots for five realistic C programs
-//! on RV32 and RV64 (plus C++), and proof that the annotated output is the
+//! on RV32 and RV64 (plus C++ and Rust), and proof that the annotated output is the
 //! plain translation plus comments only, so it still assembles and runs the
 //! same way. Set UPDATE_SNAPSHOTS=1 to rewrite the snapshot files.
 
@@ -52,6 +52,7 @@ fn annotated_snapshots() {
         ("pointer.c", "c"),
         ("switch.c", "c"),
         ("loop.cpp", "cpp"),
+        ("loop.rs", "rust"),
     ] {
         for to in ["rv32", "rv64"] {
             let src = dir().join(file);
@@ -98,7 +99,7 @@ fn annotated_snapshots() {
             cases += 1;
         }
     }
-    assert_eq!(cases, 12);
+    assert_eq!(cases, 14);
 }
 
 #[test]

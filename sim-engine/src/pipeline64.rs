@@ -334,6 +334,10 @@ pub struct Snapshot {
     pub stats: Stats,
     pub log: Vec<LogLine>,
     pub can_step_back: bool,
+    /// Everything the program has printed so far. Left out while that is
+    /// nothing, so programs that do not print serialize as before.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub printed: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -359,6 +363,7 @@ struct Undo {
     log_evicted: Vec<LogLine>,
     last_view: CycleView,
     last_stages: Vec<StageView>,
+    printed: usize,
 }
 
 // ---------------------------------------------------------------------------
@@ -385,6 +390,7 @@ pub struct Pipeline64 {
     history: VecDeque<Undo>,
     last_view: CycleView,
     last_stages: Vec<StageView>,
+    printed: Vec<u8>,
 }
 
 impl Pipeline64 {
@@ -409,6 +415,7 @@ impl Pipeline64 {
             history: VecDeque::new(),
             last_view: CycleView::default(),
             last_stages: Vec::new(),
+            printed: Vec::new(),
         };
         p.reset();
         p
@@ -437,6 +444,7 @@ impl Pipeline64 {
         self.log.clear();
         self.log_seq = 0;
         self.history.clear();
+        self.printed.clear();
         self.last_view = CycleView::default();
         self.last_stages = (0..5)
             .map(|i| StageView::empty(Self::stage_name(i)))
@@ -454,6 +462,11 @@ impl Pipeline64 {
 
     pub fn halted(&self) -> bool {
         self.halted
+    }
+
+    /// Everything the program has printed so far.
+    pub fn printed(&self) -> &[u8] {
+        &self.printed
     }
 
     pub fn stats(&self) -> Stats {
@@ -717,6 +730,7 @@ impl Pipeline64 {
             log_evicted: Vec::new(),
             last_view: std::mem::take(&mut self.last_view),
             last_stages: std::mem::take(&mut self.last_stages),
+            printed: self.printed.len(),
         };
 
         self.cycle += 1;
@@ -728,6 +742,7 @@ impl Pipeline64 {
             .collect();
 
         // ---------- WB: commit the register file, retire ----------
+        let mut print_error = None;
         match &old_mem_wb {
             Slot::Inst(wb) => {
                 let instr = &self.program.instrs[wb.index];
@@ -741,6 +756,7 @@ impl Pipeline64 {
                     detail: None,
                 };
                 self.stats.instructions += 1;
+                let line = instr.line;
 
                 let mut delta = String::new();
                 if wb.op.writes_rd() && wb.rd != 0 {
@@ -767,8 +783,26 @@ impl Pipeline64 {
                 let text = format!("{}{}", instr.text, delta);
                 undo.log_evicted.extend(self.push_log("instr", text));
 
-                // ecall/ebreak retire => program done
+                // An ecall gets here after everything ahead of it has
+                // written its registers and memory, and fetch has paused
+                // since it was fetched, so a0 and a7 are final and nothing
+                // after it has started. A print goes on, and fetch with it
+                // in the next cycle. Any other ecall/ebreak is the end.
                 match wb.op {
+                    Op64::Ecall if crate::print::prints(self.regs[17]) => {
+                        let a0 = self.regs[10];
+                        let byte = |at: u64| {
+                            let at = at;
+                            Self::mem_region_ok(at, 1).then(|| self.mem.get(&at).copied().unwrap_or(0))
+                        };
+                        let text = crate::print::output(self.regs[17], a0, a0 as i64, self.printed.len(), byte);
+                        match text {
+                            Ok(text) => self.printed.extend(text),
+                            Err(message) => {
+                                print_error = Some(HaltInfo { kind: "error", message: format!("line {line}: {message}") })
+                            }
+                        }
+                    }
                     Op64::Ecall => {
                         self.halted = true;
                         self.halt = Some(HaltInfo {
@@ -805,7 +839,7 @@ impl Pipeline64 {
         }
 
         // ---------- MEM: data memory access ----------
-        let mut trap = self.pending_trap.take();
+        let mut trap = self.pending_trap.take().or(print_error);
         let new_mem_wb: Slot<MemWb> = match &old_ex_mem {
             Slot::Inst(ex) => {
                 let instr = &self.program.instrs[ex.index];
@@ -1395,6 +1429,7 @@ impl Pipeline64 {
         }
         self.last_view = undo.last_view;
         self.last_stages = undo.last_stages;
+        self.printed.truncate(undo.printed);
         true
     }
 
@@ -1455,6 +1490,7 @@ impl Pipeline64 {
             stats: self.stats,
             log: self.log.iter().cloned().collect(),
             can_step_back: !self.history.is_empty(),
+            printed: String::from_utf8_lossy(&self.printed).into_owned(),
         }
     }
 }

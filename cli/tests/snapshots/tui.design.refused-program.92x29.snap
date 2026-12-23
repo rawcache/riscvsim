@@ -1,0 +1,29 @@
+            price.c
+            C
+            line 3 is not supported
+
+
+ ╭─ C ────────────────────────────────────────╮ ╭─ RISC-V ─ Registers ─ Memory ───────────╮
+ │                                            │ │                                         │
+ │    1  int main() {                         │ │  Nothing to show yet.                   │
+ │    2      int count = 3;                   │ │                                         │
+ │ ❯  3      float price = 1.5;               │ │                                         │
+ │    4      return count;                    │ │                                         │
+ │    5  }                                    │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────╯
+
+    Line 3: Numbers with a decimal point are not supported. Use int instead.
+
+
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  Tab next view   / commands

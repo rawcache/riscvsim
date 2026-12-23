@@ -1,0 +1,24 @@
+ #####      wide-values.s                                         cycle 9 of 9
+#######     RISC-V 64-bit, 5 instructions                 ━━━━━━━━━━━━━━━━━━━━
+ ######     Done
+   ###
+
+ ╭─ RISC-V 64-bit ──────────────────────╮ ╭─ Registers ─ Memory ─ C ──────────╮
+ │    1  # RV64 registers hold 64…      │ │  x5    0x0000_0100_0000_0000      │
+ │    2  addi x5, x0, 1     # x5 = 1    │ │  x6    0x0000_0100_0000_0005      │
+ │    3  slli x5, x5, 40    # x5 = 1…   │ │  x7    0x0000_0000_0000_0005      │
+ │    4  addi x6, x5, 5     # x6 =…     │ │  x10   → 0xffff_ffff_ffff_ffff    │
+ │    5  addw x7, x6, x0    # addw…     │ │                                   │
+ │    6  addi x10, x0, -1   # -1 sets…  │ │                                   │
+ ╰──────────────────────────────────────╯ ╰───────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────────────────────────╮
+ │  Fetch       → Decode      → Execute     → Memory      → Write back        │
+ │  empty         empty         empty         empty         addi x10, x0, -1  │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+
+  ▌ Numbers are shown in hex.
+
+ ──────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────
+  Enter start over   Space replay   Tab next view   / commands

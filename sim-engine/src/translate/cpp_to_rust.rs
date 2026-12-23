@@ -1,6 +1,7 @@
 use super::hir::{typed_hir_from_cpp, HirBinding, HirFunction, HirType, TypedHir};
 use super::identifiers::{identifier_map, IdentifierTarget};
 use super::{
+    printing,
     ArrayInitProvenance, AssignmentProvenance, Expr, ExprStmtProvenance, Func, IfOrigin, LValue,
     LoopKind, ScalarType, Stmt, TranslateError,
 };
@@ -38,6 +39,10 @@ struct Emitter<'a> {
     out: String,
     temp_counter: usize,
     loops: Vec<LoopContext>,
+    /// What `main` is called when its answer is the exit code.
+    answer: String,
+    /// In a `main` that only returns 0, written without a result.
+    quiet: bool,
 }
 
 impl<'a> Emitter<'a> {
@@ -78,7 +83,9 @@ impl<'a> Emitter<'a> {
                 })),
             IdentifierTarget::Rust,
         );
-        let reserved = names.values().cloned().collect();
+        let mut reserved: HashSet<String> = names.values().cloned().collect();
+        let answer = printing::answer_name(&reserved);
+        reserved.insert(answer.clone());
         Ok(Self {
             hir,
             signatures,
@@ -87,6 +94,8 @@ impl<'a> Emitter<'a> {
             out: String::new(),
             temp_counter: 0,
             loops: Vec::new(),
+            answer,
+            quiet: false,
         })
     }
 
@@ -134,24 +143,34 @@ impl<'a> Emitter<'a> {
             })
             .collect::<Result<Vec<_>, TranslateError>>()?
             .join(", ");
-        let return_suffix = if return_type == HirType::Unit {
+        let main = printing::RustMain::of(&self.hir.ast, function);
+        let quiet = main == printing::RustMain::Plain;
+        self.quiet = quiet;
+        let name = if main == printing::RustMain::Exit { self.answer.clone() } else { self.target_name(&function.name) };
+        let return_suffix = if quiet || return_type == HirType::Unit {
             String::new()
         } else {
             format!(" -> {}", type_name(return_type))
         };
         let _ = writeln!(
             self.out,
-            "fn {}({parameters}){return_suffix} {{",
-            self.target_name(&function.name)
+            "fn {name}({parameters}){return_suffix} {{"
         );
-        self.emit_statements(function, &function.body, 1)?;
-        if return_type != HirType::Unit && !statements_always_return(&function.body) {
+        let body = match function.body.split_last() {
+            Some((Stmt::Return(..), rest)) if quiet => rest,
+            _ => &function.body[..],
+        };
+        self.emit_statements(function, body, 1)?;
+        if !quiet && return_type != HirType::Unit && !statements_always_return(&function.body) {
             self.line(
                 1,
                 &format!("return {};", default_value(return_type, function.line)?),
             );
         }
         self.out.push_str("}\n");
+        if main == printing::RustMain::Exit {
+            self.out.push_str(&printing::exit_main(&name));
+        }
         Ok(())
     }
 
@@ -174,6 +193,24 @@ impl<'a> Emitter<'a> {
         depth: usize,
     ) -> Result<(), TranslateError> {
         match statement {
+            Stmt::Print(print) => {
+                printing::check_order(print, &self.hir.ast, true)?;
+                let mut parts = Vec::new();
+                for item in &print.items {
+                    parts.push(match item {
+                        printing::Item::Text(text) => printing::Part::Text(text.clone()),
+                        printing::Item::Value(e, shown) => {
+                            let value = self.lower_expression(function, e, depth)?;
+                            // C++ prints a bool as 1 or 0.
+                            printing::Part::Value(self.coerce(value, HirType::I32, depth, print.line)?.code, *shown)
+                        }
+                    });
+                }
+                if !parts.is_empty() {
+                    let line = printing::rust_line(&parts, print.line)?;
+                    self.line(depth, &line);
+                }
+            }
             Stmt::Decl(name, initial, _, line) => (|| -> Result<(), TranslateError> {
                 let binding = self.binding(function, name, *line)?;
                 let value_type = binding.value_type;
@@ -301,6 +338,10 @@ impl<'a> Emitter<'a> {
             })()?,
             Stmt::Return(value, _, line) => (|| -> Result<(), TranslateError> {
                 let expected = self.function_hir(&function.name).return_type;
+                if self.quiet {
+                    self.line(depth, "return;");
+                    return Ok(());
+                }
                 let value = match (expected, value) {
                     (HirType::Unit, None) => {
                         self.line(depth, "return;");
@@ -385,9 +426,12 @@ impl<'a> Emitter<'a> {
             Expr::Unary(operator @ ("~" | "-"), value, line) => (|| -> Result<Value, TranslateError> {
                 let value = self.lower_expression(function, value, depth)?;
                 let value = self.coerce(value, HirType::I32, depth, *line)?;
-                let rust_operator = if *operator == "~" { "!" } else { "-" };
                 Ok(Value {
-                    code: format!("({rust_operator}{})", value.code),
+                    code: match *operator {
+                        "~" => format!("(!{})", value.code),
+                        _ if value.code.parse::<i32>().is_ok_and(|n| n > 0) => format!("(-{})", value.code),
+                        _ => format!("{}.wrapping_neg()", receiver(&value.code)),
+                    },
                     value_type: HirType::I32,
                 })
             })(),
@@ -435,7 +479,7 @@ impl<'a> Emitter<'a> {
                 let right = self.lower_expression(function, right, depth)?;
                 let right = self.coerce(right, HirType::I32, depth, *line)?;
                 Ok(Value {
-                    code: format!("({} {operator} {})", left.code, right.code),
+                    code: arithmetic(operator, &left.code, &right.code),
                     value_type: HirType::I32,
                 })
             })(),
@@ -462,7 +506,7 @@ impl<'a> Emitter<'a> {
                     emitted.push(self.coerce(value, expected, depth, *line)?.code);
                 }
                 Ok(Value {
-                    code: format!("{}({})", self.target_name(name), emitted.join(", ")),
+                    code: format!("{}({})", if name == "main" { self.answer.clone() } else { self.target_name(name) }, emitted.join(", ")),
                     value_type: signature.result,
                 })
             })(),
@@ -551,7 +595,7 @@ impl<'a> Emitter<'a> {
             AssignmentProvenance::Simple => unreachable!(),
         };
         let computed = Value {
-            code: format!("({} {operator} {})", original_numeric.code, value.code),
+            code: arithmetic(operator, &original_numeric.code, &value.code),
             value_type: HirType::I32,
         };
         let computed = self.coerce(computed, target_type, depth, line)?;
@@ -733,18 +777,69 @@ impl<'a> Emitter<'a> {
     }
 }
 
+/// A value a method can be called on: a plain number needs a type for that.
+fn receiver(code: &str) -> String {
+    let number = code.strip_prefix('(').and_then(|c| c.strip_suffix(')')).unwrap_or(code);
+    match number.parse::<i32>() {
+        Ok(n) if n < 0 => format!("({n}i32)"),
+        Ok(n) => format!("{n}i32"),
+        // Only numbers in it, so it has no type of its own either.
+        Err(_) if !code.contains(char::is_alphabetic) => format!("({code} as i32)"),
+        Err(_) => code.to_string(),
+    }
+}
+
+/// Arithmetic on two `i32` values that gives the same result as RISC-V. The
+/// plain operators stop a Rust program that goes past the largest `i32`.
+fn arithmetic(operator: &str, left: &str, right: &str) -> String {
+    let number = |code: &str| {
+        code.strip_prefix('(').and_then(|c| c.strip_suffix(')')).unwrap_or(code).parse::<i32>().ok()
+    };
+    let (a, b) = (number(left), number(right));
+    let method = match operator {
+        "+" => "add",
+        "-" => "sub",
+        "*" => "mul",
+        "/" => "div",
+        "%" => "rem",
+        "<<" => "shl",
+        ">>" => "shr",
+        _ => return format!("({left} {operator} {right})"),
+    };
+    let fits = match operator {
+        "+" => a.zip(b).is_some_and(|(a, b)| a.checked_add(b).is_some()),
+        "-" => a.zip(b).is_some_and(|(a, b)| a.checked_sub(b).is_some()),
+        "*" => a.zip(b).is_some_and(|(a, b)| a.checked_mul(b).is_some()),
+        "/" | "%" => b.is_some_and(|b| b != -1) || a.is_some_and(|a| a != i32::MIN),
+        _ => b.is_some_and(|b| (0..32).contains(&b)),
+    };
+    if fits {
+        return format!("({left} {operator} {right})");
+    }
+    let count = if matches!(operator, "<<" | ">>") { " as u32" } else { "" };
+    let right = right.strip_prefix('(').and_then(|c| c.strip_suffix(')')).filter(|c| count.is_empty() && c.parse::<i32>().is_ok()).unwrap_or(right);
+    format!("{}.wrapping_{method}({right}{count})", receiver(left))
+}
+
 fn type_name(value_type: HirType) -> &'static str {
     match value_type {
         HirType::I32 => "i32",
         HirType::Bool => "bool",
+        HirType::Char => "char",
         HirType::Unit => "()",
+        HirType::U32 => "u32",
+        HirType::I16 => "i16",
+        HirType::U16 => "u16",
+        HirType::I8 => "i8",
+        HirType::U8 => "u8",
     }
 }
 
 fn default_value(value_type: HirType, line: usize) -> Result<&'static str, TranslateError> {
     match value_type {
-        HirType::I32 => Ok("0"),
+        HirType::I32 | HirType::U32 | HirType::I16 | HirType::U16 | HirType::I8 | HirType::U8 => Ok("0"),
         HirType::Bool => Ok("false"),
+        HirType::Char => Ok("'\\0'"),
         HirType::Unit => Err(TranslateError::new(
             line,
             "unit values have no scalar default",

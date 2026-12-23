@@ -1,0 +1,24 @@
+            add-forward.s                                         cycle 4 of 7
+            RISC-V, 3 instructions                        ━━━━━━━━━━━━━━━━━━━━
+            line 3
+
+
+ ╭─ RISC-V ─────────────────────────────╮ ╭─ Memory ─ Registers ─ C ──────────╮
+ │    1  # each add uses the previous…  │ │  0x10000000  0                    │
+ │    2  addi t0, zero, 5               │ │  0x10000004  0                    │
+ │ ❯  3  addi t1, t0, 3                 │ │  0x10000008  0                    │
+ │    4  add  t2, t1, t0                │ │  0x1000000c  0                    │
+ │                                      │ │  0x10000010  0                    │
+ │                                      │ │  0x10000014  0                    │
+ ╰──────────────────────────────────────╯ ╰───────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────────────────────────╮
+ │  Fetch       → Decode      → Execute     → Memory      → Write back        │
+ │  empty         add t2,t1,t0  addi t1,t0,3  addi t0,zero… empty             │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+
+    addi works out 5 + 3. t0 comes straight from the instruction ahead, so it
+    does not have to wait.
+ ──────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────
+  Enter step   ← back   Space play   Tab next view   / commands

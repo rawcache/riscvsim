@@ -1,0 +1,29 @@
+            sum.c                                                         cycle 119 of 119
+            C, 30 instructions                                    ━━━━━━━━━━━━━━━━━━━━━━━━
+            Done
+
+
+ ╭─ C ────────────────────────────────────────╮ ╭─ Registers ─ RISC-V ─ Memory ───────────╮
+ │                                            │ │                                         │
+ │    1  int main() {                         │ │  a0    0 → 15   the answer              │
+ │    2      int sum = 0;                     │ │  t0    15                               │
+ │    3      for (int i = 1; i <= 5; i++) {   │ │  t1    5                                │
+ │    4          sum += i;                    │ │  t2    1                                │
+ │    5      }                                │ │                                         │
+ │    6      return sum;                      │ │                                         │
+ │    7  }                                    │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────╯
+ ╭─ Result ───────────────────────────────────────────────────────────────────────────────╮
+ │                                                                                        │
+ │  The answer is 15.  94 instructions ran in 119 cycles.                                 │
+ │  It waited 11 cycles for memory and guessed 5 branches wrong.                          │
+ │  Next: /to cpp to see it in C++, or /examples for another program                      │
+ ╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  Enter start over   Space replay   Tab next view   / commands

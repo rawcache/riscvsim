@@ -118,6 +118,9 @@ struct Rcx {
     unsigned_use: RefCell<HashSet<String>>,
     /// `Outputs::Registers`: the registers the entry function's final ecall reads.
     observed: Option<Vec<u8>>,
+    /// The program prints, so a0 is not one of `observed`; its last value
+    /// is still what `main` returns.
+    prints: bool,
     /// Frame mode with a split frame: the declared objects (`None`: one `frame` array).
     split: Option<Plan>,
     /// Flat frame mode: frame addresses used as values, seen while rendering.
@@ -642,6 +645,95 @@ struct Func {
     saves: HashSet<usize>,
 }
 
+/// Marks a `Fence` that stands for a printing `ecall`; the low bits hold
+/// its number. (A fence does nothing here, and both go on with the next
+/// instruction.)
+const PRINT_MARK: i32 = 0x5052_0000;
+
+/// `Outputs::Registers`: every register the end of the program reads.
+fn observed_at_end() -> Option<Vec<u8>> {
+    RCX.with(|c| {
+        let c = c.borrow();
+        let mut regs = c.observed.clone()?;
+        if c.prints {
+            regs.push(10);
+        }
+        Some(regs)
+    })
+}
+
+fn print_number(ins: &AsmInstr) -> Option<u64> {
+    (ins.op == Op::Fence && ins.imm & !0xff == PRINT_MARK).then(|| (ins.imm & 0xff) as u64)
+}
+
+/// Finds out for every `ecall` before `end` whether it prints or ends the
+/// program, and marks the ones that print. That takes a certain number in
+/// `a7`; without one the program is refused.
+fn mark_prints(prog: &mut Program, entry: usize, end: usize) -> Result<bool, LiftError> {
+    let writes = |i: &AsmInstr| i.rd == 17 && !is_branch(i.op) && !matches!(i.op, Op::Sb | Op::Sh | Op::Sw);
+    if !prog.instrs.iter().any(writes) {
+        return Ok(false);
+    }
+    // For each instruction: not reached yet, or what a7 holds before it.
+    let mut before: Vec<Option<Option<i32>>> = vec![None; prog.instrs.len()];
+    let mut work = vec![(entry, Some(0))];
+    while let Some((i, number)) = work.pop() {
+        if i >= prog.instrs.len() {
+            continue;
+        }
+        let joined = match before[i] {
+            None => number,
+            Some(old) if old == number => continue,
+            Some(None) => continue,
+            Some(_) => None,
+        };
+        before[i] = Some(joined);
+        let ins = &prog.instrs[i];
+        let after = match ins.op {
+            Op::Addi if ins.rd == 17 && ins.rs1 == 0 => Some(ins.imm),
+            Op::Addi if ins.rd == 17 && ins.rs1 == 17 => joined.map(|n| n.wrapping_add(ins.imm)),
+            _ if writes(ins) => None,
+            _ => joined,
+        };
+        if is_branch(ins.op) {
+            work.push((target(ins), after));
+            work.push((i + 1, after));
+        } else if ins.op == Op::Jal {
+            work.push((target(ins), after));
+            if ins.rd != 0 {
+                work.push((i + 1, None));
+            }
+        } else if ins.op == Op::Ecall {
+            if joined.map_or(true, |n| crate::print::prints(n as u32 as u64)) {
+                work.push((i + 1, after));
+            }
+        } else if !matches!(ins.op, Op::Jalr | Op::Ebreak) {
+            work.push((i + 1, after));
+        }
+    }
+    let mut any = false;
+    for (i, ins) in prog.instrs.iter_mut().enumerate().take(end) {
+        if ins.op != Op::Ecall {
+            continue;
+        }
+        match before[i] {
+            Some(Some(number)) if crate::print::prints(number as u32 as u64) => {
+                ins.op = Op::Fence;
+                ins.imm = PRINT_MARK | number;
+                any = true;
+            }
+            Some(None) => {
+                return Err(LiftError {
+                    line: ins.line,
+                    message: "an ecall prints or ends the program depending on a7, and the number in a7 is not certain here; set it right before, as in li a7, 1".into(),
+                })
+            }
+            _ => {}
+        }
+    }
+    Ok(any)
+}
+
 fn explore(prog: &Program, start: usize, callees: &mut BTreeSet<usize>) -> (BTreeSet<usize>, BTreeMap<usize, usize>, Option<Fail>) {
     let n = prog.instrs.len();
     let mut body = BTreeSet::new();
@@ -724,7 +816,7 @@ fn use_def_at(ins: &AsmInstr, sums: &HashMap<usize, Summary>, returns: bool, is_
         }
         Jal => {}
         Jalr => {
-            let observed = if is_entry && is_ret(ins) { RCX.with(|c| c.borrow().observed.clone()) } else { None };
+            let observed = if is_entry && is_ret(ins) { observed_at_end() } else { None };
             if let Some(regs) = observed {
                 u.extend(regs);
             } else if is_ret(ins) && returns {
@@ -741,12 +833,13 @@ fn use_def_at(ins: &AsmInstr, sums: &HashMap<usize, Summary>, returns: bool, is_
         }
         Ecall | Ebreak => {
             if is_entry {
-                match RCX.with(|c| c.borrow().observed.clone()) {
+                match observed_at_end() {
                     Some(regs) => u.extend(regs),
                     None => u.push(10),
                 }
             }
         }
+        Fence if print_number(ins).is_some() => u.push(10),
         Fence => {}
         _ => {
             u.extend(r(ins.rs1));
@@ -1115,6 +1208,68 @@ impl<'a> Cx<'a> {
         Ok(())
     }
 
+    /// What a0 holds before instruction `i`, when the instructions of its
+    /// block alone say so: `la t0, msg` and `mv a0, t0`, for one.
+    fn text_address(&self, b: usize, i: usize) -> Option<u32> {
+        let mut known: HashMap<u8, u32> = HashMap::new();
+        for j in b..i {
+            let ins = self.ins(j);
+            let value = match ins.op {
+                Op::Lui => Some((ins.imm as u32).wrapping_shl(12)),
+                Op::Addi if ins.rs1 == 0 => Some(ins.imm as u32),
+                Op::Addi => known.get(&ins.rs1).map(|v| v.wrapping_add(ins.imm as u32)),
+                // A call may change any register.
+                Op::Jal | Op::Jalr => {
+                    known.clear();
+                    None
+                }
+                _ if is_branch(ins.op) || matches!(ins.op, Op::Sb | Op::Sh | Op::Sw) || print_number(ins).is_some() => continue,
+                _ => None,
+            };
+            match value {
+                Some(v) => known.insert(ins.rd, v),
+                None => known.remove(&ins.rd),
+            };
+        }
+        known.get(&10).copied()
+    }
+
+    /// The C for an `ecall` that prints `v`.
+    fn printed(&self, number: u64, v: &E, ins: &AsmInstr) -> Result<String, Fail> {
+        use crate::print::{PRINT_CHAR, PRINT_HEX, PRINT_INT, PRINT_UNSIGNED};
+        Ok(match (number, v) {
+            (PRINT_INT, _) => format!("printf(\"%d\", {});", v.render()),
+            (PRINT_HEX, _) => format!("printf(\"%x\", {});", v.render()),
+            (PRINT_UNSIGNED, _) => format!("printf(\"%u\", {});", v.render()),
+            (PRINT_CHAR, E::Const(10)) => "putchar('\\n');".into(),
+            (PRINT_CHAR, E::Const(c @ 32..=126)) if !matches!(c, 39 | 92) => format!("putchar('{}');", *c as u8 as char),
+            (PRINT_CHAR, _) => format!("putchar({});", v.render()),
+            _ => {
+                let at = match v {
+                    E::Addr(at) => *at,
+                    E::Const(at) => *at as u32,
+                    _ => return fail(ins, "prints text from an address that is not certain"),
+                };
+                let start = at.wrapping_sub(crate::DATA_BASE) as usize;
+                let bytes = self.prog.data.get(start..).unwrap_or(&[]);
+                let Some(end) = bytes.iter().take(crate::limits::MAX_PRINTED_TEXT_BYTES).position(|b| *b == 0) else {
+                    return fail(ins, "prints text that has no zero byte at its end");
+                };
+                // Only stores to the stack: the text is still what it was.
+                let fixed = self.prog.instrs.iter().all(|i| !matches!(i.op, Op::Sb | Op::Sh | Op::Sw) || i.rs1 == 2);
+                if fixed {
+                    crate::translate::printf_text(&bytes[..end])
+                } else {
+                    let region = RCX.with(|c| region_of(&c.borrow(), at).map(|(r, offset)| (r.name.clone(), offset)));
+                    match region {
+                        Some((name, 0)) => format!("printf(\"%s\", (char *){name});"),
+                        _ => return fail(ins, "prints text from the middle of a piece of data that may have changed"),
+                    }
+                }
+            }
+        })
+    }
+
     fn step(&mut self, b: usize, i: usize, depth: usize) -> Result<(), Fail> {
         let ins = self.ins(i);
         self.note(ins.line as u32);
@@ -1335,7 +1490,18 @@ impl<'a> Cx<'a> {
                 }
                 return Ok(());
             }
-            Fence => return Ok(()),
+            Fence => {
+                let Some(number) = print_number(ins) else { return Ok(()) };
+                let v = self.read(10, ins)?;
+                self.check(&v, ins)?;
+                let v = match self.text_address(b, i) {
+                    Some(at) if number == crate::print::PRINT_TEXT => E::Addr(at),
+                    _ => v,
+                };
+                let text = self.printed(number, &v, ins)?;
+                self.emit(depth, text, &[]);
+                return Ok(());
+            }
             _ => return fail(ins, format!("`{}` is not lifted", ins.text.trim())),
         };
         if rd == 1 {
@@ -1452,7 +1618,9 @@ impl<'a> Cx<'a> {
 
     fn ret_value(&self, ins: &AsmInstr) -> Result<String, Fail> {
         if let Some(obs) = &self.observed {
-            let a0 = obs.contains(&10) && self.state.get(&10).map_or(true, |e| !e.has_poison());
+            // A program that prints passes its values in a0, so a0 is not in the list.
+            let written = obs.contains(&10) || self.f.body.iter().any(|&i| self.ins(i).rd == 10 && print_number(self.ins(i)).is_none());
+            let a0 = written && self.state.get(&10).map_or(true, |e| !e.has_poison());
             return Ok(if a0 { format!("return {};", self.read(10, ins)?.render()) } else { "return 0;".into() });
         }
         if self.f.is_entry || self.returns {
@@ -2146,14 +2314,20 @@ impl<'a> Cx<'a> {
 
 /// Lift RV32IM assembly to C in the subset `c_to_asm` accepts.
 pub fn lift_to_c(src: &str, opts: &LiftOptions) -> Result<LiftResult, LiftError> {
-    let prog0 = assemble(src).map_err(|errs| LiftError { line: errs[0].line, message: format!("assembly error: {}", errs[0].message) })?;
+    let mut prog0 = assemble(src).map_err(|errs| LiftError { line: errs[0].line, message: format!("assembly error: {}", errs[0].message) })?;
     if prog0.instrs.is_empty() {
         return Err(LiftError { line: 0, message: "nothing to lift: no instructions".into() });
     }
+    let end_index = prog0.instrs.len();
+    let start = |prog: &Program| {
+        let label = opts.entry.as_ref().and_then(|l| prog.labels.iter().find(|(n, a)| n == l && *a < crate::DATA_BASE));
+        label.map_or(0, |(_, a)| (*a / 4) as usize)
+    };
+    let entry_index = start(&prog0);
+    let prints = mark_prints(&mut prog0, entry_index, end_index)?;
     // A program that runs off its last instruction ends there (the simulator halts cleanly):
     // lift it as if an ecall followed, mapped back to the last real instruction.
     let last = prog0.instrs.last().unwrap();
-    let end_index = prog0.instrs.len();
     let targets_end = prog0.instrs.iter().any(|i| (is_branch(i.op) || i.op == Op::Jal) && target(i) == end_index);
     let falls_off = targets_end || !(matches!(last.op, Op::Ecall | Op::Ebreak | Op::Jalr) || (last.op == Op::Jal && last.rd == 0));
     let real_lines = src.lines().count() as u32;
@@ -2161,7 +2335,9 @@ pub fn lift_to_c(src: &str, opts: &LiftOptions) -> Result<LiftResult, LiftError>
     let extended;
     let (src, mut prog) = if falls_off {
         extended = format!("{src}\n.text\necall\n");
-        let prog = assemble(&extended).map_err(|errs| LiftError { line: errs[0].line, message: format!("assembly error: {}", errs[0].message) })?;
+        let mut prog = assemble(&extended).map_err(|errs| LiftError { line: errs[0].line, message: format!("assembly error: {}", errs[0].message) })?;
+        // The ecall added here is the end, whatever a7 holds.
+        mark_prints(&mut prog, entry_index, end_index)?;
         (extended.as_str(), prog)
     } else {
         (src, prog0)
@@ -2277,13 +2453,17 @@ pub fn lift_to_c(src: &str, opts: &LiftOptions) -> Result<LiftResult, LiftError>
         let mut regs: BTreeSet<u8> = BTreeSet::new();
         for &i in &f.body {
             let ins = &prog.instrs[i];
-            if !is_branch(ins.op) && !matches!(ins.op, Op::Sb | Op::Sh | Op::Sw | Op::Jal | Op::Jalr | Op::Ecall | Op::Ebreak | Op::Fence) && ins.rd > 2 {
+            if !is_branch(ins.op) && !matches!(ins.op, Op::Sb | Op::Sh | Op::Sw | Op::Jal | Op::Jalr | Op::Ecall | Op::Ebreak | Op::Fence) && ins.rd > 2 && !(prints && matches!(ins.rd, 10 | 17)) {
                 regs.insert(ins.rd);
             }
         }
         regs.into_iter().collect::<Vec<u8>>()
     });
-    RCX.with(|c| c.borrow_mut().observed = observed);
+    RCX.with(|c| {
+        let mut c = c.borrow_mut();
+        c.observed = observed;
+        c.prints = prints;
+    });
     // summaries to a fixpoint: params are the a-registers read before written, returns when a0 is written
     let mut sums: HashMap<usize, Summary> = funcs.keys().map(|&s| (s, Summary::default())).collect();
     for (&s, f) in &funcs {
@@ -2431,6 +2611,19 @@ pub fn lift_to_c(src: &str, opts: &LiftOptions) -> Result<LiftResult, LiftError>
                 lines.push(Line { depth: 0, text: "*/".into(), asm: vec![last] });
             }
         }
+    }
+    if prints {
+        // Text that is only printed is in the printf lines already.
+        let word = |text: &str, name: &str| text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|w| w == name);
+        if !regions.iter().any(|r| lines[regions.len()..].iter().any(|l| word(&l.text, &r.name))) {
+            lines.drain(..regions.len());
+            if lines.first().is_some_and(|l| l.text.is_empty()) {
+                lines.remove(0);
+            }
+        }
+        let first = vec![first_instr_line];
+        lines.insert(0, Line { depth: 0, text: String::new(), asm: first.clone() });
+        lines.insert(0, Line { depth: 0, text: "#include <stdio.h>".into(), asm: first });
     }
     let mut c = String::new();
     let mut line_map = Vec::new();

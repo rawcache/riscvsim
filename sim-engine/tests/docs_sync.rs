@@ -93,6 +93,8 @@ fn every_listed_c_construct_compiles() {
         ("functions (up to 7 integer args)", "int f(int a, int b, int c, int d, int e, int g, int h) { return a + h; } int main() { return f(1, 2, 3, 4, 5, 6, 7); }"),
         ("prototypes without a body call hand-written assembly (psABI)", "int ext(int x);\nint main() { return ext(1); }"),
         ("recursion", "int f(int n) { return n < 2 ? n : f(n - 1) + f(n - 2); } int main() { return 0; }"),
+        ("#include of stdio.h", "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\nint main() { return EXIT_SUCCESS; }"),
+        ("printing with printf (%d", "#include <stdio.h>\nint main() { printf(\"%d %i %u %x %c %s %% %ld %lld\\n\", 1, 2, 3u, 4, 65, \"text\", 5L, 6LL); puts(\"a\"); putchar(66); return 0; }"),
         ("#define/#undef/#if/#ifdef", "#define A 1\n#undef A\n#ifndef A\n#if 1\nint main() { return 0; }\n#endif\n#endif\n"),
     ];
     for (name, src) in constructs {
@@ -118,9 +120,13 @@ fn every_listed_unsupported_c_construct_is_rejected_clearly() {
         ("bit-fields, flexible array members, anonymous members & function pointers in structs", "struct P { union { int a; }; }; int main() { return 0; }", "anonymous struct and union members"),
         ("bit-fields, flexible array members, anonymous members & function pointers in structs", "struct P { int (*f)(int); }; int main() { return 0; }", "function pointers inside structs"),
         ("variable-length arrays", "int main() { int n = 2; int a[n]; return 0; }", "variable-length arrays"),
-        ("floats", "int main() { float f = 1; return 0; }", "floating point"),
+        ("floats & other decimal numbers", "int main() { float f = 1; return 0; }", "floating point"),
         ("goto", "int main() { goto end; end: return 0; }", "goto"),
-        ("#include & standard library calls", "#include <stdio.h>\nint main() { return 0; }", "#include"),
+        ("other headers", "#include <math.h>\nint main() { return 0; }", "#include"),
+        ("scanf & all other library functions", "#include <stdlib.h>\nint main() { return abs(1); }", "abs from stdlib.h"),
+        ("scanf & all other library functions", "#include <stdio.h>\nint main() { int x = 0; scanf(\"%d\", &x); return x; }", "scanf from stdio.h"),
+        ("widths in printf, such as %5d", "#include <stdio.h>\nint main() { printf(\"%5d\", 3); return 0; }", "%5d sets a width"),
+        ("floats & other decimal numbers", "#include <stdio.h>\nint main() { printf(\"%f\", 3); return 0; }", "decimal point"),
     ];
     for (name, src, needle) in constructs {
         assert!(C_SUBSET_UNSUPPORTED.contains(name), "{name} not in the unsupported list");
@@ -129,10 +135,90 @@ fn every_listed_unsupported_c_construct_is_rejected_clearly() {
     }
     let err = c_to_asm("int main() { long long x = 1; return x; }").unwrap_err().message;
     assert!(C_SUBSET_UNSUPPORTED.contains("64-bit integers on RV32") && err.contains("RV32"), "{err}");
-    let err = c_to_cpp("enum E { A };\nint main() { return A; }").unwrap_err().message;
-    assert!(C_SUBSET_UNSUPPORTED.contains("enums, structs & unions in C++ or Rust output") && err.contains("'enum'"), "{err}");
+    let err = c_to_rust("enum E { A };\nint main() { return A; }").unwrap_err().message;
+    assert!(C_SUBSET_UNSUPPORTED.contains("to Rust: structs, unions, enums, typedefs, pointers") && err.contains("'enum'"), "{err}");
     let err = cpp_to_rust("struct P { int x; };\nint main() { return 0; }").unwrap_err().message;
     assert!(RUST_SUBSET_UNSUPPORTED.contains("C and C++ enums, structs & unions") && err.contains("to Rust"), "{err}");
     let err = c64("int main() { return printf(1); }").unwrap_err();
+    assert!(err.contains("add #include <stdio.h>"), "{err}");
+    let err = c64("int main() { return missing(1); }").unwrap_err();
     assert!(err.contains("no standard library"), "{err}");
+}
+
+/// The lists also say what goes on to another language. One program per claim.
+#[test]
+fn every_listed_translation_holds() {
+    let printing = "#include <stdio.h>\nint main() { printf(\"%d\\n\", 3); puts(\"a\"); putchar(66); return 0; }";
+    assert!(C_SUBSET_SUPPORTED.contains("to C++: also structs, unions, enums, typedefs, pointers, globals & text"));
+    for src in [
+        printing,
+        "struct P { int x; };\nint main() { struct P p = {3}; return p.x; }",
+        "union U { int i; char c; };\nint main() { union U u; u.i = 3; return u.i; }",
+        "enum E { A = 1, B };\nint main() { enum E e = B; return e; }",
+        "typedef int Num;\nint main() { Num n = 3; return n; }",
+        "int main() { int x = 3; int *p = &x; return *p; }",
+        "int g = 4;\nint main() { return g; }",
+        "int main() { char *s = \"hi\"; return s[0]; }",
+    ] {
+        assert!(c_to_cpp(src).is_ok(), "{src}: {:?}", c_to_cpp(src).err());
+    }
+    assert!(C_SUBSET_UNSUPPORTED.contains("to C++: reading a union member other than the one written last"));
+    assert!(c_to_cpp("union U { int i; char c; };\nint main() { union U u; u.i = 3; return u.c; }").is_err());
+
+    assert!(C_SUBSET_SUPPORTED.contains("to Rust: also unsigned types & all for loops"));
+    for src in [
+        printing,
+        "int main() { unsigned x = 5; unsigned short y = 1; unsigned char z = 3; return x + y + z; }",
+        "int main() { int s = 0; for (int i = 10; i > 0; i -= 3) { if (i == 4) continue; s += i; } return s; }",
+    ] {
+        assert!(c_to_rust(src).is_ok(), "{src}: {:?}", c_to_rust(src).err());
+    }
+    for src in [
+        "typedef int Num;\nint main() { Num n = 3; return n; }",
+        "int main() { int x = 3; int *p = &x; return *p; }",
+        "int main() { char *s = \"hi\"; return s[0]; }",
+        "int g = 4;\nint main() { return g; }",
+        "int main() { long x = 5; return x; }",
+        "#include <stdbool.h>\nint main() { bool b = true; return b; }",
+        "#include <stdio.h>\nint main() { printf(\"%x\", 3); return 0; }",
+        "int main() { int a[3]; a[0] = 1; return a[0]; }",
+        "int main() { int x; if (1) x = 2; return x; }",
+    ] {
+        assert!(c_to_rust(src).is_err(), "{src}");
+    }
+}
+
+#[test]
+fn listed_printing_in_cpp_and_rust_compiles_and_the_rest_is_refused() {
+    let headers = "#include <iostream>\n#include <cstdio>\n#include <cstdlib>\n#include <cstdint>\n#include <cstring>\n";
+    assert!(CPP_SUBSET_SUPPORTED.contains("std::cout, std::endl, printf, puts & putchar"));
+    let cpp = |body: &str| cpp_to_asm64(&format!("{headers}int main() {{ {body} return 0; }}")).map_err(|e| e.message);
+    assert_eq!(cpp("std::cout << \"a\" << 3 << std::endl; printf(\"%d\", 3); puts(\"a\"); putchar(66);").err(), None);
+    for (item, body) in [
+        ("std::string", "std::string s = \"a\";"),
+        ("std::cin", "int x = 0; std::cin >> x;"),
+        ("widths in printf, such as %5d", "printf(\"%5d\", 3);"),
+        ("decimal numbers", "std::cout << 1.5;"),
+    ] {
+        assert!(CPP_SUBSET_UNSUPPORTED.contains(item), "{item} not in the list");
+        assert!(cpp(body).is_err(), "{item}");
+    }
+    assert!(cpp_to_asm64("#include <string>\nint main() { return 0; }").is_err());
+
+    assert!(RUST_SUBSET_SUPPORTED.contains("println! & print!"));
+    let rust = |body: &str| rust_to_asm64(&format!("fn main() {{ {body} }}")).map_err(|e| e.message);
+    for ty in ["u32", "i16", "u16", "i8", "u8"] {
+        assert_eq!(rust(&format!("let n: {ty} = 5; println!(\"{{}}\", n);")).err(), None, "{ty}");
+    }
+    assert_eq!(rust("let s = \"hi\"; let c = 'a'; println!(\"{} {s}\", c); print!(\"b\");").err(), None);
+    for (item, body) in [
+        ("String", "let s = String::from(\"a\");"),
+        ("decimal numbers", "println!(\"{}\", 1.5);"),
+        ("{:5}", "println!(\"{:5}\", 7);"),
+        ("{:?}", "println!(\"{:?}\", 7);"),
+        ("other macros", "let v = vec![1];"),
+    ] {
+        assert!(RUST_SUBSET_UNSUPPORTED.contains(item), "{item} not in the list");
+        assert!(rust(body).is_err(), "{item}");
+    }
 }

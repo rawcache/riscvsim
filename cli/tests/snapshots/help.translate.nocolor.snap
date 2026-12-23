@@ -22,8 +22,8 @@ Options
   --to LANG         output language
   -o, --output F    write to a file instead of stdout
   --subset LANG     list what the c, cpp or rust translator supports
-  --annotate        C or C++ to assembly with each source line shown as a
-                    comment above the instructions it became
+  --annotate        C, C++ or Rust to assembly with each source line shown
+                    as a comment above the instructions it became
 
 Examples
   riscvsim translate --from c --to rv64 prog.c

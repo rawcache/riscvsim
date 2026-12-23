@@ -1,24 +1,24 @@
- ❯_ riscvsim v0.3.1  ·  add-forward.s  ·  cycle 0        ✕
-╭─╭ keys ────────────────────────────────────────────────╮─╮
-│ │ → / n        step one cycle                          │ │
-│ │ ←            step back one cycle                     │ │
-│ │ space        run / pause                             │ │
-│ │ + / -        faster / slower (also ] and [)          │ │
-│ │ f            fast mode: full speed, no animation     │ │
-│ │ ↑ ↓ / j k    select a source line                    │ │
-│ │ b            breakpoint on the selected line         │ │
-│›│ r            reset to cycle 0                        │ │
-│ │ a            assemble again (reloads the file)       │ │
-│c│ tab / t      Pipeline or Registers + memory          │ │
-╰─│ h            registers in hex or decimal             │─╯
-╭ │ g / G        memory: data or stack                   │─╮
-│>│ PgUp / PgDn  memory: scroll a page                   │ │
-│L│ s            pick a sample program                   │ │
-│A│ /            type a command, e.g. /open, /serve      │ │
-│✓│ ?            this help (any key closes it)           │ │
-│ │ q            quit                                    │ │
-╰─│                                                      │─╯
- [│ Example: press j until the line after a loop,        │
- s│ b to set a breakpoint, then space to run to it.      │
-> ╰──────────────────────────────────────────────────────╯
- ✓ assembled 3 instructions (press Run or Step)      q quit
+ add-forward.s   ready
+ ╭─ RISC-V ───────────────────────────────────────────────╮
+ │    1  # each add uses the previous result (watch the…  │
+ │    2  addi t0, zero, 5                                 │
+ ╰────────────────────────────────────────────────────────╯
+ ╭─ Keys ─────────────────────────────────────────────────╮
+ │  Enter      step, next line ?          this page       │
+ │  ← →        one cycle       Esc        close, or done  │
+ │  Space      play or pause   Ctrl+S     save            │
+ │  Tab        next view       Ctrl+Z     undo typing     │
+ │  Shift+Tab  view before     Ctrl+Y     redo typing     │
+ │  PgUp PgDn  scroll          Ctrl+U     clear input     │
+ │  ↑ ↓        earlier input   Ctrl+W     delete word     │
+ │  /          commands        Ctrl+C     quit            │
+ │  Also /edit /use /undo /unsaved /copy /language /break │
+ │  /registers /memory /log /hex /theme /motion /mouse    │
+ │  /serve /version /doctor /quit                         │
+ │  Type / for /examples /new /open /to /finish /restart  │
+ │  /speed /keys                                          │
+ │  To select text, hold Fn in Terminal, Option in        │
+ │  iTerm2, or Shift in most others.                      │
+ ╰────────────────────────────────────────────────────────╯
+
+  Esc close

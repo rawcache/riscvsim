@@ -12,6 +12,7 @@ pub mod limits;
 pub mod lift;
 pub mod pipeline;
 pub mod pipeline64;
+pub mod print;
 pub mod report;
 pub mod translate;
 pub mod xlen_convert;

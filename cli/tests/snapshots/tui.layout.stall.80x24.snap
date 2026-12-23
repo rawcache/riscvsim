@@ -1,24 +1,24 @@
- ❯_ riscvsim v0.3.1  ·  load-use.s  ·  cycle 6  ·  pc 0x00000014             ✕
-╭ source · load-use.s ───────╮╭────────────────────────────────────────────────╮
-│  1 # the add needs t1 one …││  Pipeline    Registers · Memory                │
-│  2 .data                   ││ IF  —                                          │
-│  3 value:  .word 41        ││ ID  add t2, t1, t3              ! waits for x6 │
-│  4                         ││ EX  lw t1, 0(t0)   ◂ x5=0x10000000 from EX/MEM │
-│  5 .text                   ││ MEM addi t0, t0, 0                  0x00000008 │
-│  6 addi t3, zero, 1        ││ WB  lui t0, 0x10000                 0x00000004 │
-│  7 la   t0, value ‹MEM› ‹WB││                                                │
-│▶ 8 lw   t1, 0(t0) ‹EX›     ││! lw is reading memory. add must wait one cycle │
-│  9 add  t2, t1, t3 ‹ID›    ││  because it needs x6 from lw.                  │
-│                            ││cycles 6 · instr 2 · CPI 3.00 · stalls 1        │
-╰────────────────────────────╯╰────────────────────────────────────────────────╯
-╭ terminal ────────────────────────────────────────────────────────────────────╮
-│Loading load-use.s...                                                         │
-│Assembling program...                                                         │
-│✓ assembled 5 instructions                                                    │
-│addi t3, zero, 1  x28: 0 -> 1                                                 │
-│lui t0, 0x10000  x5: 0 -> 268435456                                           │
-╰──────────────────────────────────────────────────────────────────────────────╯
- [ Assemble ]  [ ◀ Back ]  [ Step ▶ ]  [ ▶ Run ]  [ ⟲ Reset ]
- speed ├━━━━━━━●───────┤ 10 cyc/s sample ▾ load-use.s
-> Press Enter for commands
- cycle 6, pc 0x00000014                    → step · space run · ? help · q quit
+            load-use.s                                           cycle 7 of 10
+            RISC-V, 5 instructions                        ━━━━━━━━━━━━━━━━━━━━
+            line 9, waiting
+
+
+ ╭─ RISC-V ─────────────────────────────╮ ╭─ Registers ─ Memory ─ C ──────────╮
+ │    4                                 │ │  t0    0x10000000                 │
+ │    5  .text                          │ │  t1    0                          │
+ │    6  addi t3, zero, 1               │ │  t2    0                          │
+ │    7  la   t0, value                 │ │  t3    1                          │
+ │    8  lw   t1, 0(t0)                 │ │                                   │
+ │ ❯  9  add  t2, t1, t3                │ │                                   │
+ ╰──────────────────────────────────────╯ ╰───────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────────────────────────╮
+ │  Fetch       → Decode      → Execute     → Memory      → Write back        │
+ │  empty         add t2,t1,t3  waiting       lw t1, 0(t0)  addi t0, t0, 0    │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+
+    add waits one cycle. It needs t1, and lw is still reading it from memory.
+
+ ──────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────
+  Enter step   ← back   Space play   Tab next view   / commands

@@ -528,7 +528,21 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// The closest known mnemonic (edit distance at most 2), if any.
+/// Does `name` have every letter of `typed`, in the same order?
+fn keeps_letters(typed: &str, name: &str) -> bool {
+    let mut name = name.chars();
+    typed.chars().all(|c| name.any(|n| n == c))
+}
+
+/// Are these the same letters with two neighbours swapped ("eclal")?
+fn swapped(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let differ: Vec<usize> = (0..a.len().min(b.len())).filter(|i| a[*i] != b[*i]).collect();
+    a.len() == b.len() && matches!(differ[..], [i, j] if j == i + 1 && a[i] == b[j] && a[j] == b[i])
+}
+
+/// The closest known mnemonic, if any: one letter away, or a little longer
+/// with every typed letter in order. Anything else would be a wild guess.
 pub(crate) fn suggest_mnemonic(mnemonic: &str, xlen: u32) -> Option<&'static str> {
     if mnemonic.len() > 24 {
         return None;
@@ -538,7 +552,7 @@ pub(crate) fn suggest_mnemonic(mnemonic: &str, xlen: u32) -> Option<&'static str
         .iter()
         .chain(extra.iter())
         .map(|m| (edit_distance(mnemonic, m), *m))
-        .filter(|(d, _)| *d <= 2)
+        .filter(|(d, m)| *d <= 1 || (*d == 2 && (keeps_letters(mnemonic, m) || swapped(mnemonic, m))))
         .min()
         .map(|(_, m)| m)
 }

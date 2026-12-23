@@ -1,0 +1,24 @@
+ add-forward.s   cycle 5 of 7, line 4
+ ╭─ RISC-V ───────────────────────────────────────────────╮
+ │    2  addi t0, zero, 5                                 │
+ │    3  addi t1, t0, 3                                   │
+ │ ❯  4  add  t2, t1, t0                                  │
+ ╰────────────────────────────────────────────────────────╯
+ ╭─ Memory ─ Registers ─ C ───────────────────────────────╮
+ │  0x10000000  0                                         │
+ │  0x10000004  0                                         │
+ ╰────────────────────────────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────╮
+ │  Fetch        empty                                    │
+ │  Decode       empty                                    │
+ │  Execute      add t2, t1, t0                           │
+ │  Memory       addi t1, t0, 3                           │
+ │  Write back   addi t0, zero, 5                         │
+ ╰────────────────────────────────────────────────────────╯
+    add works out 8 + 5. Both numbers come straight from
+    the two instructions ahead, so it does not have to
+    wait.
+ ──────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────
+  Enter step  ← back  Space play  Tab next view  / commands

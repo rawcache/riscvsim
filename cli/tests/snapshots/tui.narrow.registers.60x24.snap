@@ -1,24 +1,24 @@
- ❯_ riscvsim v0.3.1  ·  add-forward.s  ·  cycle 4        ✕
-╭──────────────────────────────────────────────────────────╮
-│  Pipeline    Registers · Memory                          │
-│╭ registers [hex] ───────────────────────────────────────╮│
-││  x0 0x00000000   x1 0x00000000   x2 0x7ffffffc   x3 0x0││
-││  x4 0x00000000   x5 0x00000000   x6 0x00000000   x7 0x0││
-││  x8 0x00000000   x9 0x00000000  x10 0x00000000  x11 0x0││
-│╰────────────────────────────────────────────────────────╯│
-│╭ memory · 0x10000000 ───────────────────────────────────╮│
-││ data   stack   ◀   ▶                                   ││
-││0x10000000  00000000  00000000  00000000  00000000      ││
-│╰────────────────────────────────────────────────────────╯│
-╰──────────────────────────────────────────────────────────╯
-╭ terminal ────────────────────────────────────────────────╮
-│> riscvsim tui add-forward.s                              │
-│Loading add-forward.s...                                  │
-│Assembling program...                                     │
-│✓ assembled 3 instructions                                │
-│                                                          │
-╰──────────────────────────────────────────────────────────╯
- [ Assemble ]  [ ◀ Back ]  [ Step ▶ ]  [ ▶ Run ]
- speed ├━━━━━━━●───────┤ 10 cyc/s sample ▾ add-forward.s
-> Press Enter for commands
- cycle 4, pc 0x0000000c         → step · space run · q quit
+ add-forward.s   cycle 5 of 7, line 4
+ ╭─ RISC-V ───────────────────────────────────────────────╮
+ │    2  addi t0, zero, 5                                 │
+ │    3  addi t1, t0, 3                                   │
+ │ ❯  4  add  t2, t1, t0                                  │
+ ╰────────────────────────────────────────────────────────╯
+ ╭─ Registers ─ Memory ─ C ───────────────────────────────╮
+ │  t0    0 → 5                                           │
+ │  t1    0                                               │
+ ╰────────────────────────────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────╮
+ │  Fetch        empty                                    │
+ │  Decode       empty                                    │
+ │  Execute      add t2, t1, t0                           │
+ │  Memory       addi t1, t0, 3                           │
+ │  Write back   addi t0, zero, 5                         │
+ ╰────────────────────────────────────────────────────────╯
+    add works out 8 + 5. Both numbers come straight from
+    the two instructions ahead, so it does not have to
+    wait.
+ ──────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────
+  Enter step  ← back  Space play  Tab next view  / commands

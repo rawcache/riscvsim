@@ -1,0 +1,29 @@
+            riscvsim
+            Watch a processor run your code
+            version 0.4.0
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭─ What do you want to write? ───────────────────────────────────────────────────────────╮
+ │                                                                                        │
+ │  You start with a short program that already works.                                    │
+ │                                                                                        │
+ │  ❯ C         the easiest one to compare with RISC-V                                    │
+ │    C++       the parts it shares with C                                                │
+ │    Rust      whole numbers, loops and functions                                        │
+ │    RISC-V    the instructions themselves                                               │
+ │                                                                                        │
+ ╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+  ↑ ↓ choose   Enter confirm   Esc close

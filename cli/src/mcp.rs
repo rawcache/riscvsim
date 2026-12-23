@@ -213,14 +213,19 @@ fn assemble_tool(args: &Value) -> Result<Value, String> {
 /// Run to the end; a fault or the cycle limit is a tool error.
 fn run_to_end(source: &str, xlen: u32, limit: u64) -> Result<Finished, String> {
     let f = run::run_quiet(source, xlen, limit).map_err(|e| assembly_failed(&e))?;
+    // What was printed before the error is often what explains it.
+    let printed = match run::printed_part(&f.printed, &Paint::fixed(false, true)) {
+        part if part.is_empty() => part,
+        part => format!("\n\n{}", part.trim_end()),
+    };
     match &f.outcome {
         Outcome::Complete => Ok(f),
         Outcome::Fault(message) => Err(format!(
-            "the program stopped with an error after {}: {message}",
+            "the program stopped with an error after {}: {message}{printed}",
             run::plural(f.totals.cycles, "cycle")
         )),
         Outcome::Limit | Outcome::Interrupted => Err(format!(
-            "cycle limit reached after {}; the program may loop forever (raise max_cycles)",
+            "cycle limit reached after {}; the program may loop forever (raise max_cycles){printed}",
             run::plural(limit, "cycle")
         )),
     }
@@ -280,11 +285,12 @@ fn run_tool(args: &Value) -> Result<Value, String> {
         isa_name(xlen),
         run::plural(f.program_len as u64, "instruction")
     );
+    text.push_str(&run::printed_part(&f.printed, &plain));
     let table = run::register_table(&f.initial, &f.regs, xlen, &plain);
     text.push_str(&table.join("\n"));
     text.push_str("\n\n");
     text.push_str(&stats_text(&f));
-    let mut data = json!({ "isa": isa_name(xlen), "status": "complete", "registers": registers });
+    let mut data = json!({ "isa": isa_name(xlen), "status": "complete", "printed": f.printed, "registers": registers });
     if let (Some(d), Some(s)) = (data.as_object_mut(), stats_json(&f).as_object()) {
         d.extend(s.clone());
     }
@@ -323,8 +329,9 @@ fn check_tool(args: &Value) -> Result<Value, String> {
     } else {
         format!("fail: {failed} of {} did not match", run::plural(checks.len() as u64, "register"))
     };
-    let text = format!("{headline}\n{}\n\n{}", lines.join("\n"), stats_text(&f));
-    let mut data = json!({ "pass": all, "checks": results, "isa": isa_name(xlen) });
+    let printed = run::printed_part(&f.printed, &Paint::fixed(false, true));
+    let text = format!("{headline}\n{}\n\n{printed}{}", lines.join("\n"), stats_text(&f));
+    let mut data = json!({ "pass": all, "checks": results, "printed": f.printed, "isa": isa_name(xlen) });
     if let (Some(d), Some(s)) = (data.as_object_mut(), stats_json(&f).as_object()) {
         d.extend(s.clone());
     }

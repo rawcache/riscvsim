@@ -73,6 +73,33 @@ pub fn unicode_in(env: Env) -> bool {
         .unwrap_or(false)
 }
 
+/// How many colors the terminal can show.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Depth {
+    /// Any color.
+    Full,
+    /// The 256 numbered colors.
+    Indexed,
+    /// The 16 basic colors.
+    Basic,
+}
+
+/// Full color when `COLORTERM` says so, else 256 colors when `TERM` does.
+pub fn depth() -> Depth {
+    depth_in(&real_env)
+}
+
+/// [`depth`] for a given environment.
+pub fn depth_in(env: Env) -> Depth {
+    if env("COLORTERM").is_some_and(|v| v == "truecolor" || v == "24bit") {
+        Depth::Full
+    } else if env("TERM").is_some_and(|v| v.contains("256color")) {
+        Depth::Indexed
+    } else {
+        Depth::Basic
+    }
+}
+
 /// Usable output width in columns (never below 40).
 pub fn width() -> usize {
     let cols = std::env::var("COLUMNS")
@@ -318,6 +345,22 @@ mod tests {
         assert_eq!(wrap_at_most(t, 30, 2, true), vec!["addi needs x1 from addi, so it", "is forwarded from the EX/MEM…"]);
         assert_eq!(wrap_at_most(t, 30, 2, false)[1], "is forwarded from the...");
         assert_eq!(wrap_at_most(t, 200, 2, true), vec![t.to_string()]);
+    }
+
+    #[test]
+    fn color_depth_follows_the_environment() {
+        let depth = |colorterm: Option<&str>, term: &str| {
+            depth_in(&|key: &str| match key {
+                "COLORTERM" => colorterm.map(String::from),
+                "TERM" => Some(term.to_string()),
+                _ => None,
+            })
+        };
+        assert_eq!(depth(Some("truecolor"), "xterm"), Depth::Full);
+        assert_eq!(depth(Some("24bit"), "xterm-256color"), Depth::Full);
+        assert_eq!(depth(Some("yes"), "xterm-256color"), Depth::Indexed);
+        assert_eq!(depth(None, "screen-256color"), Depth::Indexed);
+        assert_eq!(depth(None, "xterm"), Depth::Basic);
     }
 
     #[test]

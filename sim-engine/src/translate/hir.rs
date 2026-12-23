@@ -19,7 +19,34 @@ pub(super) enum HirLanguage {
 pub(super) enum HirType {
     I32,
     Bool,
+    /// Rust only.
+    Char,
+    U32,
+    I16,
+    U16,
+    I8,
+    U8,
     Unit,
+}
+
+impl HirType {
+    /// The smallest and the largest number of an integer type.
+    pub(super) fn limits(self) -> Option<(i64, i64)> {
+        Some(match self {
+            Self::I32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
+            Self::U32 => (0, i64::from(u32::MAX)),
+            Self::I16 => (i64::from(i16::MIN), i64::from(i16::MAX)),
+            Self::U16 => (0, i64::from(u16::MAX)),
+            Self::I8 => (i64::from(i8::MIN), i64::from(i8::MAX)),
+            Self::U8 => (0, i64::from(u8::MAX)),
+            Self::Bool | Self::Char | Self::Unit => return None,
+        })
+    }
+
+    /// An integer type with fewer than 32 bits.
+    pub(super) fn is_small(self) -> bool {
+        matches!(self, Self::I16 | Self::U16 | Self::I8 | Self::U8)
+    }
 }
 
 impl From<ScalarType> for HirType {
@@ -28,6 +55,13 @@ impl From<ScalarType> for HirType {
             ScalarType::I32 => Self::I32,
             ScalarType::Bool => Self::Bool,
             ScalarType::Unit => Self::Unit,
+            // Rust's char; C and C++ programs with this type stop earlier.
+            ScalarType::Int(super::IntTy { bits: 8, signed: false }) => Self::Char,
+            ScalarType::Byte => Self::U8,
+            ScalarType::Int(super::IntTy { bits: 8, signed: true }) => Self::I8,
+            ScalarType::Int(super::IntTy { bits: 16, signed: true }) => Self::I16,
+            ScalarType::Int(super::IntTy { bits: 16, signed: false }) => Self::U16,
+            ScalarType::Int(super::IntTy { bits: 32, signed: false }) => Self::U32,
             // Source-to-source directions reject wider integer types before
             // building HIR (see `reject_extended_types`); pointers likewise.
             ScalarType::Int(_) | ScalarType::Ptr(..) => Self::I32,
@@ -114,7 +148,7 @@ pub(super) fn typed_hir_from_c(source: &str) -> Result<TypedHir, TranslateError>
     let unit = parser.parse_unit()?;
     super::records::reject_user_types(&unit, "C", "Rust")?;
     super::reject_memory_features(&unit, "C", "Rust")?;
-    super::reject_extended_types(&unit, "C", "Rust")?;
+    super::reject_bool(&unit, "C", "Rust")?;
     Ok(build_hir(HirLanguage::C, unit))
 }
 
@@ -272,9 +306,13 @@ fn analyze_statements(
                     .for_each(|value| analyze_expression(value, analysis));
             }
             Stmt::DeclArray(name, size, initial, source, initializer, line) => {
+                let value_type = source.declared_type.map_or_else(
+                    || initial.first().map_or(HirType::I32, |value| infer_type(language, value, &analysis.types, return_types)),
+                    Into::into,
+                );
                 analysis.bindings.push(PendingBinding {
                     name: name.clone(),
-                    value_type: HirType::I32,
+                    value_type,
                     mutable: source.mutable,
                     initialized: source.initialized,
                     array_len: Some(*size),
@@ -287,7 +325,7 @@ fn analyze_statements(
                     },
                     line: *line,
                 });
-                analysis.types.insert(name.clone(), HirType::I32);
+                analysis.types.insert(name.clone(), value_type);
                 initial
                     .iter()
                     .for_each(|value| analyze_expression(value, analysis));
@@ -295,6 +333,7 @@ fn analyze_statements(
             Stmt::Expr(expression, _) => {
                 analyze_expression(expression, analysis);
             }
+            Stmt::Print(print) => print.values().for_each(|value| analyze_expression(value, analysis)),
             Stmt::Return(value, source, line) => {
                 analysis.returns.push(HirReturn {
                     source: *source,
@@ -384,11 +423,18 @@ fn infer_type(
     match expression {
         Expr::Num(_, value_type, _) => (*value_type).into(),
         Expr::Var(name, _) => bindings.get(name).copied().unwrap_or(HirType::I32),
-        Expr::Index(_, _, _) => HirType::I32,
+        Expr::Index(name, _, _) => bindings.get(name).copied().unwrap_or(HirType::I32),
         Expr::Unary("!", _, _) if language == HirLanguage::Cpp => HirType::Bool,
         Expr::Unary("!", value, _) if language == HirLanguage::Rust => {
             infer_type(language, value, bindings, return_types)
         }
+        Expr::Unary(operator, value, _) if language == HirLanguage::Rust => match super::cast_target(operator) {
+            Some(value_type) => value_type.into(),
+            None => match (*operator, &**value) {
+                (super::WRAPPING, Expr::Binary(_, left, _, _)) => infer_type(language, left, bindings, return_types),
+                _ => infer_type(language, value, bindings, return_types),
+            },
+        },
         Expr::Unary(_, _, _) => HirType::I32,
         Expr::Binary(operator, left, right, _)
             if matches!(language, HirLanguage::Rust | HirLanguage::Cpp)
@@ -405,6 +451,16 @@ fn infer_type(
                 && infer_type(language, right, bindings, return_types) == HirType::Bool =>
         {
             HirType::Bool
+        }
+        // A number without a type of its own takes that of the other side.
+        Expr::Binary(operator, left, right, _) if language == HirLanguage::Rust => {
+            let left_type = infer_type(language, left, bindings, return_types);
+            match (&**left, *operator) {
+                (Expr::Num(..), operator) if left_type == HirType::I32 && !matches!(operator, "<<" | ">>") => {
+                    infer_type(language, right, bindings, return_types)
+                }
+                _ => left_type,
+            }
         }
         Expr::Binary(_, _, _, _) => HirType::I32,
         Expr::Assign(target, _, _, _) if infers_mutability(language) => match &**target {
@@ -435,6 +491,7 @@ fn statement_line(statement: &Stmt) -> usize {
         | Stmt::Return(_, _, line)
         | Stmt::Break(line)
         | Stmt::Continue(line) => *line,
+        Stmt::Print(print) => print.line,
         Stmt::Expr(expression, _) => expression_line(expression),
         Stmt::If(_, _, _, source) => source.line,
         Stmt::While(_, _, source) | Stmt::For(_, _, _, _, source) => source.line,

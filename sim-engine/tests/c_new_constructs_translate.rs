@@ -59,11 +59,11 @@ fn c_to_rust_keeps_results_or_fails_clearly() {
 }
 
 #[test]
-fn memory_features_are_rejected_by_source_translators() {
+fn memory_features_reach_cpp_and_are_rejected_by_rust() {
     let src = "int main() {\n  int x = 7;\n  void *v = &x;\n  return *(int *)v;\n}";
-    for result in [sim_engine::c_to_cpp(src), sim_engine::c_to_rust(src)] {
-        let err = result.unwrap_err();
-        assert_eq!(err.line, 3, "{}", err.message);
-        assert!(err.message.contains("assembly"), "{}", err.message);
-    }
+    let cpp = sim_engine::c_to_cpp(src).unwrap();
+    assert!(cpp.contains("  void *v = &x;\n  return *(int *)v;\n"), "{cpp}");
+    let err = sim_engine::c_to_rust(src).unwrap_err();
+    assert_eq!(err.line, 3, "{}", err.message);
+    assert!(err.message.contains("assembly"), "{}", err.message);
 }

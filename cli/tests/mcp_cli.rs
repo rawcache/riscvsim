@@ -164,3 +164,21 @@ fn protocol_errors() {
     assert_eq!(replies[0]["id"], Value::Null);
     assert_eq!(replies[0]["error"]["code"], -32700);
 }
+
+#[test]
+fn printed_text_is_in_every_answer_about_a_run() {
+    let prints = "li a0, 15\nli a7, 1\necall\nli a0, 10\nli a7, 11\necall\nli a0, 3\n";
+    for (source, printed, part) in [(prints, "15\n", true), (PROG, "", false)] {
+        for isa in ["rv32", "rv64"] {
+            let r = one(call(1, "run", json!({ "source": source, "isa": isa })));
+            assert_eq!(r["result"]["structuredContent"]["printed"], printed);
+            assert_eq!(r["result"]["content"][0]["text"].as_str().unwrap().contains("It printed:\n15\n"), part);
+        }
+        let r = one(call(2, "check", json!({ "source": source, "expect": { "x0": 0 } })));
+        assert_eq!(r["result"]["structuredContent"]["printed"], printed);
+    }
+    // Also when the program stops with an error afterwards.
+    let r = one(call(3, "run", json!({ "source": format!("{prints}lw t0, 1(zero)\n") })));
+    assert_eq!(r["result"]["isError"], true);
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("It printed:\n15"), "{r}");
+}

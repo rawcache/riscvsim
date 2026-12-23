@@ -1,6 +1,6 @@
 [package]
 name = "sim-engine"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 description = "RV32IM and RV64IM assembler and five-stage pipeline for StudyRISC-V and the riscvsim CLI"
 

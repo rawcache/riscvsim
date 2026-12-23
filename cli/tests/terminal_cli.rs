@@ -208,3 +208,21 @@ fn ctrl_c_stops_cleanly_with_a_summary() {
     assert!(text.contains("CPI"), "{text}");
     assert!(!text.contains("panicked"), "{text}");
 }
+
+#[test]
+fn run_shows_what_was_printed_above_the_registers() {
+    let source = "li a0, 15\nli a7, 1\necall\nli a0, 27\nli a7, 11\necall\n";
+    let file = temp("prints.s", source);
+    for xlen in ["--xlen=32", "--xlen=64"] {
+        let o = riscvsim(&["run", xlen, file.to_str().unwrap()], &[("NO_COLOR", "1")]);
+        let text = all(&o);
+        assert!(o.status.success(), "{text}");
+        assert!(text.find("It printed:\n15?\n").unwrap() < text.find("x10").unwrap(), "{text}");
+        assert!(!text.contains(ESC), "a program cannot send control characters to the terminal");
+        let o = riscvsim(&["run", xlen, "--json", file.to_str().unwrap()], &[]);
+        let json: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(json["printed"], "15\u{1b}");
+    }
+    let quiet = temp("quiet.s", "li a0, 15\n");
+    assert!(!all(&riscvsim(&["run", quiet.to_str().unwrap()], &[])).contains("printed"));
+}

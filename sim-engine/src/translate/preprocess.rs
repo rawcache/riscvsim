@@ -518,7 +518,9 @@ impl Pre {
 }
 
 /// Run the preprocessor; returns source with one output line per input line.
-pub(super) fn preprocess(source: &str) -> Result<String, TranslateError> {
+/// The text without directives, and the headers it includes.
+pub(super) fn preprocess(source: &str, cpp: bool) -> Result<(String, Vec<&'static str>), TranslateError> {
+    let mut headers = Vec::new();
     let mut lines = join_continuations(source);
     strip_comments(&mut lines)?;
     let mut pre = Pre { macros: BTreeMap::new(), output_bytes: 0, depth: 0 };
@@ -609,12 +611,13 @@ pub(super) fn preprocess(source: &str) -> Result<String, TranslateError> {
                     pre.macros.remove(rest.split_whitespace().next().unwrap_or(""));
                 }
                 "include" => {
-                    return Err(err(
-                        line,
-                        "unsupported preprocessor directive #include: there are no header files and no \
-                         standard library here; the program runs on its own and its result is main's \
-                         return value (supported: #define, #undef, #ifdef, #ifndef, #if, #elif, #else, #endif)",
-                    ));
+                    let header = super::printing::header(rest, cpp, line)?;
+                    for (name, body) in super::printing::header_macros(header, cpp) {
+                        pre.macros.insert((*name).into(), Macro { params: None, body: (*body).into() });
+                    }
+                    if !headers.contains(&header) {
+                        headers.push(header);
+                    }
                 }
                 "" => {} // a lone '#' is a null directive
                 other => {
@@ -639,5 +642,5 @@ pub(super) fn preprocess(source: &str) -> Result<String, TranslateError> {
     if let Some(open) = stack.last() {
         return Err(err(open.3, "this #if/#ifdef has no matching #endif"));
     }
-    Ok(out)
+    Ok((out, headers))
 }

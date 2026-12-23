@@ -3,7 +3,7 @@
 //! ```text
 //!   riscvsim run <file.s> [--verbose] [--limit N] [--xlen=32|64] [--json]
 //!   riscvsim demo [n|name]
-//!   riscvsim tui [file.s] [--xlen=32|64] [--tour]
+//!   riscvsim tui [file] [--xlen=32|64] [--tour]
 //!   riscvsim translate --from LANG --to LANG <file> [-o out]
 //!   riscvsim serve [file.s] [--xlen=32|64] [--port N] [--no-open] [-v]
 //!   riscvsim mcp
@@ -259,21 +259,23 @@ fn tui_help(p: &Paint) -> String {
         "{title} {dot} the interactive simulator in your terminal
 
 {usage}
-  riscvsim tui [file.s] [--xlen=32|64] [--tour]
+  riscvsim tui [file] [--xlen=32|64] [--tour]
 
-Shows the source, the five pipeline stages, registers, memory and output.
-Keys: {right}/n step {dot} {left} back {dot} space run/pause {dot} r reset {dot} ? help {dot} q quit
+The file can be RISC-V (.s), C (.c), C++ (.cpp) or Rust (.rs).
+Press / to browse commands. Try /examples or /open sum.s.
+Tab switches between RISC-V, registers, memory and other languages.
+Keys: Enter next step, {left} back, Space play or pause, ? all keys, Ctrl+C quit
 Needs a terminal of at least 60x20.
 
 {options}
   --xlen=32|64   register width (default 32), as in riscvsim run
-  --tour         replay the first-run walkthrough
+  --tour         open the start screen first
 
 {examples}
   riscvsim tui                  start with a built-in sample
   riscvsim tui add.s            open your program
+  riscvsim tui sum.c            step through C, line by line
   riscvsim tui wide.s --xlen=64 step through a 64-bit program",
-        right = p.sym("\u{2192}", "right"),
         left = p.sym("\u{2190}", "left"),
         title = p.bold("riscvsim tui"),
         usage = p.bold("Usage"),
@@ -342,8 +344,8 @@ the line and say what to change; the exit code is 1 for a translation error.
   --to LANG         output language
   -o, --output F    write to a file instead of stdout
   --subset LANG     list what the c, cpp or rust translator supports
-  --annotate        C or C++ to assembly with each source line shown as a
-                    comment above the instructions it became
+  --annotate        C, C++ or Rust to assembly with each source line shown
+                    as a comment above the instructions it became
 
 {examples}
   riscvsim translate --from c --to rv64 prog.c
@@ -1214,9 +1216,10 @@ fn translate_annotated(from: &str, to: &str, path: &str, source: &str, out_path:
     let from_key = match lang_label(from) {
         "C" => "c",
         "C++" => "cpp",
+        "Rust" => "rust",
         _ => {
             return usage_error_with(
-                &format!("--annotate works when translating C or C++ to assembly, not {}", lang_label(from)),
+                &format!("--annotate works when translating C, C++ or Rust to assembly, not {}", lang_label(from)),
                 Some(&format!("riscvsim translate --from c --to {to} {path} --annotate")),
                 None,
             )

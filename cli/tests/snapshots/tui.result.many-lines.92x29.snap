@@ -1,0 +1,29 @@
+            lines.c                                                       cycle 572 of 572
+            C, 36 instructions                                    ━━━━━━━━━━━━━━━━━━━━━━━━
+            Done
+
+
+ ╭─ C ────────────────────────────────────────╮ ╭─ Output ─ RISC-V ─ Registers ─ Memory ──╮
+ │                                            │ │                                         │
+ │    1  #include <stdio.h>                   │ │  line 9                                 │
+ │    2  int main() {                         │ │  line 10                                │
+ │    3      for (int i = 1; i <= 15; i++)…   │ │  line 11                                │
+ │    4      return 6;                        │ │  line 12                                │
+ │    5  }                                    │ │  line 13                                │
+ │                                            │ │  line 14                                │
+ │                                            │ │  line 15                                │
+ ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────╯
+ ╭─ Result ───────────────────────────────────────────────────────────────────────────────╮
+ │  It printed:                                                                           │
+ │    line 1                                                                              │
+ │    line 2                                                                              │
+ │    line 3                                                                              │
+ │    and 12 more lines                                                                   │
+ │  It returned 6. 348 instructions ran in 572 cycles. It waited 30 cycles for memory and │
+ │  guessed 5 branches wrong.                                                             │
+ │  Next: /to cpp to see it in C++, or /examples for another program                      │
+ ╰────────────────────────────────────────────────────────────────────────────────────────╯
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  Enter start over   Space replay   Tab next view   / commands

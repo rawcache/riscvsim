@@ -1,0 +1,29 @@
+            add-forward.s
+
+
+ ╭─ Keys ─────────────────────────────────────────────────────────────────────────────────╮
+ │                                                                                        │
+ │  Enter       step, next line                /           commands                       │
+ │  ← →         one cycle                      ?           this page                      │
+ │  Space       play or pause                  Esc         close, or done                 │
+ │  Tab         next view                      Ctrl+S      save                           │
+ │  Shift+Tab   view before                    Ctrl+Z      undo typing, Ctrl+Y redo       │
+ │  PgUp PgDn   scroll                         Ctrl+U      clear, Ctrl+W one word         │
+ │  ↑ ↓         earlier input                  Ctrl+C      quit                           │
+ │                                                                                        │
+ │  /edit       change the program             /log        what has finished so far       │
+ │  /use        edit the translation           /hex        numbers in hex and back        │
+ │  /undo       take back a change             /theme      dark or light colors           │
+ │  /unsaved    open your unsaved work         /motion     turn movement on or off        │
+ │  /copy       copy the program               /mouse      click, or select text          │
+ │  /language   what it is read as             /serve      open it in a browser           │
+ │  /break      pause before a line            /version    the installed version          │
+ │  /registers  show the registers             /doctor     check the installation         │
+ │  /memory     show memory                    /quit       leave riscvsim                 │
+ │                                                                                        │
+ │  Type / for /examples /new /open /to /finish /restart /speed /keys                     │
+ │  To select text, hold Fn in Terminal, Option in iTerm2, or Shift in most others.       │
+ │                                                                                        │
+ ╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+  Esc close

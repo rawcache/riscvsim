@@ -1,0 +1,29 @@
+            gcd.s
+            RISC-V, 8 instructions
+            ready
+
+
+ ╭─ RISC-V ───────────────────────────────────╮ ╭─ C ─ Registers ─ Memory ────────────────╮
+ │                                            │ │                                         │
+ │    1  li   a0, 48                          │ │   int main() {                          │
+ │    2  li   a1, 18                          │ │       int t0 = 0;                       │
+ │    3  loop:                                │ │       int a0 = 48;                      │
+ │    4  beqz a1, done                        │ │       int a1 = 18;                      │
+ │    5  rem  t0, a0, a1                      │ │       while (a1 != 0) {                 │
+ │    6  mv   a0, a1                          │ │           t0 = a0 % a1;                 │
+ │    7  mv   a1, t0                          │ │           a0 = a1;                      │
+ │    8  j    loop                            │ │           a1 = t0;                      │
+ │    9  done:                                │ │       }                                 │
+ │   10  ecall                                │ │       return a0;                        │
+ │                                            │ │   }                                     │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────╯
+
+    Same result. This C does what your RISC-V does. Type /use to edit and run it.
+
+
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  Enter step   Space play   Tab next view   / commands

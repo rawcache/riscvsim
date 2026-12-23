@@ -10,17 +10,60 @@ draft release, builds `riscvsim` for macOS (arm64, x86_64) and Linux
 checksum-verifying `install.sh`, then publishes the release. It fails
 instead of replacing an existing release or asset.
 
-## [0.3.1] - 2026-12-21
+## [0.4.0] - 2026-12-22
+
+### Added
+- A new terminal screen. Run `riscvsim`, choose "Step through an example" and
+  press Enter. The program is on the left, registers, memory or another
+  language on the right, and the five pipeline stages below. One plain
+  sentence says what happens in each cycle and why an instruction waits. The
+  bottom line shows the keys that work right now.
+- C, C++ and Rust in the terminal. `riscvsim tui sum.c` also opens `.cpp`
+  and `.rs` files. Enter moves to the next line of your program, the RISC-V
+  for that line is marked beside it, and the variables are shown with their
+  values.
+- `/to` shows a program in another language. `/use` makes the translation
+  your program, and `/undo` takes that back.
+- Write and paste code. `/new` starts a short program that already works,
+  `/edit` changes the open one, and a pasted program opens in its language.
+  Ctrl+S saves. Work that was not saved can be opened again next time.
+- Type a RISC-V instruction to add it to the program and run it.
+- Printing. `printf`, `puts` and `putchar` in C, `std::cout` in C++ and
+  `println!` in Rust work, and so do the RISC-V `ecall` numbers that print.
+  The text has its own Output view, `riscvsim run` shows it above the
+  registers, and `--json` and the `mcp` tools have it in `printed`.
+- New examples in C, C++, Rust and RISC-V, under `/examples`.
+- `/` lists the commands. `/open` opens a file, `/finish` jumps to the
+  answer, `/break` pauses before a line, and `/theme` picks dark or light
+  colors.
+- `riscvsim translate --annotate` accepts Rust, as well as C and C++.
+
+### Changed
+- Keys in the terminal screen. Enter moves forward, the left arrow goes back,
+  Space plays or pauses, and Tab switches views. In a C, C++ or Rust program
+  the right arrow moves one cycle. Letters now go into the input line, so the
+  old one-letter keys are commands: `r` is `/restart`, `h` is `/hex`, `b` is
+  `/break` and `q` is `/quit` or Ctrl+C.
+- Green in the terminal screen now means only "this is happening now".
+- C to C++ keeps your text and comments, and covers pointers, structs, enums
+  and variables outside a function. riscvsim cannot run all of that C++ yet,
+  so some of it is for reading and copying.
+- C to Rust takes many more programs, and the Rust gives the same answer when
+  a number overflows. A program it cannot translate exactly is refused, with
+  the line and the reason.
+- RISC-V that prints becomes C with `printf` and `putchar`.
+- The installer at studyriscv.com checks the download against the checksum of
+  the release. If they do not match, it installs nothing.
 
 ### Fixed
-- RV32 and RV64 now retire older instructions before reporting a misaligned
-  jump. An older memory fault takes priority over a younger jump.
-- Stepping back restores the execution log even after a cycle limit or
-  when the log has evicted a line.
+- Narrow windows show full register values, and long logs scroll.
+- RV32 and RV64 finish older instructions before they report a misaligned
+  jump. An older memory fault comes before a younger jump.
+- Stepping back restores the log, also after a cycle limit or in a long run.
 - RV64 jumps to high addresses in WebAssembly no longer wrap into the program.
 - The local browser simulator loads its controls and styles offline, shows
-  the opened filename and restores the selected register width on reload.
-  Reset is available on narrow screens.
+  the name of the open file and keeps the register width after a reload.
+  Reset is there on narrow screens.
 
 ### Tests
 - Added regression tests for both pipelines and smoke tests for the compiled

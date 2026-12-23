@@ -1,0 +1,29 @@
+            sum.c
+            C, 23 instructions
+            line 3
+
+
+ ╭─ C ────────────────────────────────────────╮ ╭─ RISC-V ─ Registers ─ Memory ───────────╮
+ │                                            │ │                                         │
+ │    1  int main() {                         │ │   call  main                            │
+ │    2      int sum = 5;                     │ │   ecall                                 │
+ │ ❯  3      int list[3];                     │ │   addi  sp, sp, -64                     │
+ │    4      list[0] = sum;                   │ │   sw    ra, 0(sp)                       │
+ │    5      return list[0];                  │ │   li    t0, 5                           │
+ │    6  }                                    │ │   sw    t0, 32(sp)   # sum              │
+ │                                            │ │   lw    t0, 32(sp)   # sum              │
+ │                                            │ │   li    t1, 0                           │
+ │                                            │ │   slli  t1, t1, 2                       │
+ │                                            │ │   addi  t1, t1, 40                      │
+ ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────╯
+ ╭─ This program can't become Rust yet ───────────────────────────────────────────────────╮
+ │                                                                                        │
+ │  Line 3 has a variable or a list that may have no value yet. Rust needs one first.     │
+ │                                                                                        │
+ │  ❯ Edit line 3                                                                         │
+ │    See it in C++ instead                                                               │
+ │    Stay in C                                                                           │
+ │                                                                                        │
+ ╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+  ↑ ↓ choose   Enter confirm   Esc close

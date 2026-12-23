@@ -3,8 +3,8 @@
 Three Rust projects share one engine. Each is its own Cargo project with its
 own `Cargo.lock`; there is deliberately no root workspace.
 
-See also: [testing](testing.md) · [limits](limits.md) ·
-[lessons](lessons.md) · [README](../../README.md#what-it-simulates)
+See also: [testing](testing.md), [limits](limits.md),
+[lessons](lessons.md), [README](../../README.md#what-it-simulates)
 
 ```mermaid
 flowchart LR
@@ -48,6 +48,13 @@ by path.
 
 - `main.rs` parses arguments; `run.rs`, `demo.rs`, `tui/`, `server.rs`,
   `doctor.rs`, `completions.rs` implement the commands.
+- `tui/code.rs` is where the tui meets the other languages: it compiles C,
+  C++ and Rust with the engine, translates between them, rewrites refusals in
+  plain words, and reads variables from the stack.
+- `tui/editor.rs` is the text being written, with its cursor and undo. The
+  app translates it when the typing stops, and keeps the last version that
+  worked on the right. Unsaved work is copied to `riscvsim/unsaved-work` in
+  the config folder (`tui/prefs.rs`) until something is saved.
 - `explain.rs` turns a pipeline snapshot into the plain-English line shown
   for each cycle.
 - `term.rs` decides color, Unicode and width once per process; `diag.rs`

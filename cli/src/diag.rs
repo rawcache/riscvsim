@@ -45,7 +45,7 @@ impl Diagnostic {
     /// Build a diagnostic from an engine error (line + message) and the
     /// source it refers to.
     pub fn from_engine(file: &str, source: &str, line: usize, message: &str) -> Self {
-        let (message, mut suggestion) = split_suggestion(message);
+        let (message, mut suggestion) = split_suggestion(&refine_suggestion(message));
         // The engine's wording is for the browser's RV32/RV64 switch; at a
         // terminal the switch is a flag, named in the help line below.
         let message = message.replace(": switch the simulator to RV64, or use the 32-bit form", "");
@@ -257,20 +257,94 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
     d[a.len()][b.len()]
 }
 
-/// The closest candidate within a length-scaled edit distance.
+/// Does `name` have every letter of `typed`, in the same order?
+fn keeps_letters(typed: &str, name: &str) -> bool {
+    let mut name = name.chars();
+    typed.chars().all(|c| name.any(|n| n == c))
+}
+
+/// The closest candidate within a length-scaled edit distance. Among equally
+/// close ones, a name that only adds letters wins: people leave letters out
+/// more often than they type a wrong one. More than one letter away, a name
+/// has to have every typed letter in order: `def` is not a slip for `beq`.
 pub fn closest<'a>(word: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let n = word.chars().count();
     if n < 3 {
         return None;
     }
-    let max = if n <= 4 { 1 } else { 2 };
     candidates
         .into_iter()
         .filter(|c| *c != word)
-        .map(|c| (edit_distance(&word.to_lowercase(), &c.to_lowercase()), c))
-        .filter(|(d, _)| *d <= max)
-        .min_by_key(|(d, _)| *d)
+        .map(|c| {
+            let (typed, name) = (word.to_lowercase(), c.to_lowercase());
+            ((edit_distance(&typed, &name), !keeps_letters(&typed, &name)), c)
+        })
+        .filter(|((far, wrong), _)| *far <= 1 || (*far == 2 && !*wrong))
+        .min_by_key(|(rank, _)| *rank)
         .map(|(_, c)| c)
+}
+
+/// The instruction names the engine knows. It keeps its own list to itself.
+#[rustfmt::skip]
+const INSTRUCTIONS: &[&str] = &[
+    "add", "sub", "sll", "slt", "sltu", "xor", "srl", "sra", "or", "and", "mul", "mulh", "mulhsu", "mulhu",
+    "div", "divu", "rem", "remu", "addi", "slti", "sltiu", "xori", "ori", "andi", "slli", "srli", "srai",
+    "lb", "lh", "lw", "lbu", "lhu", "sb", "sh", "sw", "beq", "bne", "blt", "bge", "bltu", "bgeu", "bgt",
+    "ble", "bgtu", "bleu", "lui", "auipc", "jal", "jalr", "ecall", "ebreak", "fence", "fence.i", "nop",
+    "mv", "li", "la", "not", "neg", "seqz", "snez", "sltz", "sgtz", "beqz", "bnez", "bltz", "bgez", "blez",
+    "bgtz", "j", "jr", "ret", "call", "tail",
+];
+#[rustfmt::skip]
+const RV64_INSTRUCTIONS: &[&str] = &[
+    "addw", "subw", "sllw", "srlw", "sraw", "mulw", "divw", "divuw", "remw", "remuw", "addiw", "slliw",
+    "srliw", "sraiw", "ld", "lwu", "sd", "negw", "sext.w",
+];
+
+/// Is this the name of an instruction, at either width?
+pub fn is_instruction(word: &str) -> bool {
+    INSTRUCTIONS.contains(&word) || RV64_INSTRUCTIONS.contains(&word)
+}
+
+/// The engine suggests one instruction name of several that are equally
+/// close. Prefer the one that keeps every typed letter: `adi` is `addi`.
+pub fn refine_suggestion(message: &str) -> String {
+    let Some(rest) = message.strip_prefix("unknown instruction '") else { return message.to_string() };
+    let Some((typed, rest)) = rest.split_once('\'') else { return message.to_string() };
+    let Some(given) = rest.split_once("did you mean '").and_then(|(_, r)| r.split_once('\'')).map(|(g, _)| g) else {
+        return message.to_string();
+    };
+    let near = edit_distance(typed, given);
+    if keeps_letters(typed, given) {
+        return message.to_string();
+    }
+    let wide: &[&str] = if RV64_INSTRUCTIONS.contains(&given) { RV64_INSTRUCTIONS } else { &[] };
+    match INSTRUCTIONS.iter().chain(wide).find(|name| edit_distance(typed, name) == near && keeps_letters(typed, name)) {
+        Some(better) => message.replacen(&format!("did you mean '{given}'"), &format!("did you mean '{better}'"), 1),
+        None => message.to_string(),
+    }
+}
+
+/// A mistake in one typed instruction, as sentences: "adi is not an
+/// instruction. Did you mean addi?"
+pub fn typed_mistake(message: &str) -> String {
+    let (what, guess) = split_suggestion(&refine_suggestion(message));
+    let what = match what.strip_prefix("unknown instruction '").and_then(|rest| rest.split_once('\'')) {
+        Some((name, _)) => format!("{name} is not an instruction"),
+        None => match what.strip_prefix("label '").and_then(|rest| rest.split_once("' not found")) {
+            Some((name, _)) => format!("There is no label called {name} in this program"),
+            None => what.replace(['\u{2014}', '\u{b7}'], ",").replace('\'', "").replace(" operand(s)", " values after it"),
+        },
+    };
+    let sentence = |text: &str| {
+        let mut chars = text.chars();
+        chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+    };
+    // An instruction's name keeps its small letter.
+    let what = if what.contains(" is not an instruction") || what.contains(" expects ") { what } else { sentence(&what) };
+    match guess {
+        Some(guess) => format!("{what}. {}", sentence(&guess).replace('\'', "")),
+        None => format!("{}.", what.trim_end_matches('.')),
+    }
 }
 
 /// Labels defined in assembly source (`name:` at the start of a line).
@@ -325,7 +399,44 @@ fn help_for(message: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn equally_close_names_prefer_the_one_with_every_typed_letter() {
+        let said = |typed: &str| sim_engine::assemble(&format!("{typed} t0, t0, 1\n")).unwrap_err()[0].message.clone();
+        assert!(refine_suggestion(&said("adi")).contains("did you mean 'addi'?"));
+        assert!(refine_suggestion(&said("adddi")).contains("did you mean 'addi'?"));
+        assert_eq!(refine_suggestion("invalid register 'x99'"), "invalid register 'x99'");
+        assert_eq!(closest("adi", ["add", "addi"]), Some("addi"));
+        // One letter away, or every typed letter in order. Not a wild guess.
+        assert_eq!(said("def"), "unknown instruction 'def'");
+        assert_eq!(said("print"), "unknown instruction 'print'");
+        assert!(said("eclal").contains("did you mean 'ecall'?"));
+        assert_eq!((closest("def", ["beq", "ret"]), closest("fnsh", ["finish"])), (None, Some("finish")));
+        // Every name on the list is one the engine really has.
+        for (names, xlen) in [(INSTRUCTIONS, 32), (RV64_INSTRUCTIONS, 64)] {
+            for name in names {
+                let known = match xlen {
+                    32 => sim_engine::assemble(name).map(|_| ()).map_err(|e| e[0].message.clone()),
+                    _ => sim_engine::assemble64(name).map(|_| ()).map_err(|e| e[0].message.clone()),
+                };
+                assert!(known.err().is_none_or(|m| !m.starts_with("unknown instruction")), "{name}");
+            }
+        }
+    }
+
     const SRC: &str = "addi x1, x0, 5\nadddi x2, x1, 3\nadd x3, x1, x99\nloop: beq x1, x2, lopp\n";
+
+    #[test]
+    fn a_typed_mistake_is_one_plain_sentence_with_a_suggestion() {
+        for (message, says) in [
+            ("unknown instruction 'adi': did you mean 'addi'?", "adi is not an instruction. Did you mean addi?"),
+            ("unknown instruction 'zzzz'", "zzzz is not an instruction."),
+            ("label 'lop' not found", "There is no label called lop in this program."),
+            ("'add' expects 3 operand(s), got 2", "add expects 3 values after it, got 2."),
+            ("invalid register 't9'", "Invalid register t9."),
+        ] {
+            assert_eq!(typed_mistake(message), says);
+        }
+    }
 
     fn plain(d: &Diagnostic) -> String {
         d.render(&Paint::fixed(false, true), 80)

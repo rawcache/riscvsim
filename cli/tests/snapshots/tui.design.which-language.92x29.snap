@@ -1,0 +1,29 @@
+            add-forward.s
+            RISC-V, 3 instructions
+            ready
+
+
+ ╭─ RISC-V ───────────────────────────────────╮ ╭─ Registers ─ Memory ─ C ────────────────╮
+ │                                            │ │                                         │
+ │    1  # each add uses the previous result… │ │  t0    0                                │
+ │    2  addi t0, zero, 5                     │ │  t1    0                                │
+ │    3  addi t1, t0, 3                       │ │  t2    0                                │
+ │    4  add  t2, t1, t0                      │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────╯
+ ╭─ Which language is this? ──────────────────────────────────────────────────────────────╮
+ │                                                                                        │
+ │  What you pasted does not look like any of these four.                                 │
+ │                                                                                        │
+ │  ❯ C                                                                                   │
+ │    C++                                                                                 │
+ │    Rust                                                                                │
+ │    RISC-V                                                                              │
+ │                                                                                        │
+ ╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+  ↑ ↓ choose   Enter confirm   Esc close

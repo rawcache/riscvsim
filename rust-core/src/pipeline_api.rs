@@ -57,7 +57,7 @@ pub fn assemble_pipeline64(source: &str) -> Result<PipelineSim64, JsValue> {
 }
 
 /// Assemble and run an RV64IM program to completion in one call, returning
-/// `{ ok, output, line, message, registers, pc, cycles }`. Every 64-bit value
+/// `{ ok, output, line, message, registers, pc, cycles, printed }`. Every 64-bit value
 /// (`registers`, `pc`) is a `0x`-prefixed 16-digit hex string so it never
 /// passes through a JS Number.
 #[wasm_bindgen]
@@ -366,6 +366,8 @@ struct JsSnapshot64 {
     stats: Stats,
     log: Vec<LogLine>,
     can_step_back: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    printed: String,
 }
 
 impl From<&Snapshot64> for JsSnapshot64 {
@@ -437,6 +439,7 @@ impl From<&Snapshot64> for JsSnapshot64 {
             stats: s.stats,
             log: s.log.clone(),
             can_step_back: s.can_step_back,
+            printed: s.printed.clone(),
         }
     }
 }

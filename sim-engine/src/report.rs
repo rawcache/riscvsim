@@ -4,7 +4,7 @@
 use crate::{assemble64, Pipeline64};
 use serde::Serialize;
 
-/// `{ ok, output, line, message, registers, pc, cycles }`: every 64-bit
+/// `{ ok, output, line, message, registers, pc, cycles, printed }`: every 64-bit
 /// value is a `0x`-prefixed 16-digit hex string so it never passes through
 /// a JS Number.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -19,6 +19,8 @@ pub struct RunReport {
     pub registers: Vec<String>,
     pub pc: String,
     pub cycles: u64,
+    /// What the program printed, also when it ended with an error.
+    pub printed: String,
 }
 
 pub fn hex64(value: u64) -> String {
@@ -54,6 +56,7 @@ pub fn run64(source: &str, max_cycles: u64) -> RunReport {
                 registers: Vec::new(),
                 pc: hex64(0),
                 cycles: 0,
+                printed: String::new(),
             };
         }
     };
@@ -97,6 +100,7 @@ pub fn run64(source: &str, max_cycles: u64) -> RunReport {
         registers: regs_hex,
         pc: hex64(snap.pc),
         cycles: snap.stats.cycles,
+        printed: snap.printed,
     }
 }
 
@@ -111,7 +115,7 @@ pub fn run32(source: &str, max_cycles: u64) -> RunReport {
                 .first()
                 .map(|e| (e.line, e.message.clone()))
                 .unwrap_or((0, "assembly failed".to_string()));
-            return RunReport { ok: false, output: None, line, message, registers: Vec::new(), pc: hex32(0), cycles: 0 };
+            return RunReport { ok: false, output: None, line, message, registers: Vec::new(), pc: hex32(0), cycles: 0, printed: String::new() };
         }
     };
     let mut pipeline = crate::Pipeline::new(program);
@@ -149,6 +153,7 @@ pub fn run32(source: &str, max_cycles: u64) -> RunReport {
         registers: registers.iter().copied().map(hex32).collect(),
         pc: hex32(snap.pc),
         cycles: snap.stats.cycles,
+        printed: snap.printed,
     }
 }
 

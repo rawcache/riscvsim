@@ -4,8 +4,8 @@ What `riscvsim` accepts, and where it stops. The numbers and the subset
 lists below are checked against the engine's constants by
 `cli/tests/readme_cli.rs`, so they cannot drift silently.
 
-See also: [architecture](architecture.md) · [testing](testing.md) ·
-[lessons](lessons.md) · [README](../../README.md#what-it-simulates)
+See also: [architecture](architecture.md), [testing](testing.md),
+[lessons](lessons.md), [README](../../README.md#what-it-simulates)
 
 ## Instruction set
 
@@ -16,7 +16,10 @@ See also: [architecture](architecture.md) · [testing](testing.md) ·
 - **Not supported:** A, F, D, C and every other extension; CSR
   instructions; privileged instructions and modes; interrupts. Using one
   is an assembly error. `fence` and `fence.i` are accepted and do nothing.
-- **No system calls.** `ecall` or `ebreak` reaching WB ends the program.
+- **System calls that print, and no others.** `ecall` looks at `a7`: five
+  numbers print (see [Printing](#printing)), and any other number, also the
+  0 it starts with, ends the program. `ebreak` always ends it. Programs
+  cannot read input, open files or ask for memory.
 - **Input is assembly source.** No ELF loading, no object files, no linker.
 
 ## Memory and run limits
@@ -27,6 +30,44 @@ See also: [architecture](architecture.md) · [testing](testing.md) ·
 | Data base (`.data`) | `0x10000000` |
 | Initial `sp`, RV32 / RV64 | `0x7ffffffc` / `0x7ffffff0` |
 | Default cycle limit | 1,000,000 (`--limit N` to change) |
+
+## When execution stops
+
+- A program finishes when it runs off the end of the instruction list or retires an `ecall` that does not print (see [Printing](#printing)). That `ecall` ends the run without a system call. An `ebreak` stops at a breakpoint.
+- For a misaligned jump, check that the destination is a multiple of four bytes. Earlier instructions can finish, but the faulting jump does not write its return address.
+- For a cycle limit, check the loop counter and exit branch before increasing `--limit`. For a memory error, inspect the base register and offset on the reported line.
+
+## Printing
+
+An `ecall` that prints acts when it reaches write back, and the program goes
+on after it. The numbers are the ones RARS uses:
+
+| `a7` | What it prints |
+| --- | --- |
+| 1 | `a0` as a signed number |
+| 4 | the text at the address in `a0`, up to its zero byte |
+| 11 | `a0` as one character |
+| 34 | `a0` in hex, without `0x` and without zeros in front |
+| 36 | `a0` as an unsigned number |
+
+On RV64 the numbers are 64 bits wide. A program stops with a message when it
+prints more than 64 KB, or when a text has no zero byte within 4 KB.
+
+- **C:** `printf` with fixed text and `%d %i %u %x %c %s %%`, also `%ld` and
+  `%lld` on RV64, and `puts` and `putchar`. No widths and no `%f`. The result
+  of `printf` cannot be used. The headers `stdio.h`, `stdlib.h`, `stdint.h`,
+  `stdbool.h` and `string.h` can be included, but these three are the only
+  functions from them that work.
+- **C++:** `std::cout <<` with text, whole numbers, `char`, `bool` and
+  `std::endl`, with or without `using namespace std;`, and `printf` as in C.
+- **Rust:** `println!` and `print!` with fixed text, `{}` and `{name}`, for
+  whole numbers up to 32 bits, `char`, `bool` and text in quotes.
+- **Between languages:** printing is translated when it means the same.
+  RISC-V becomes `printf` and `putchar` when the number in `a7` is certain.
+  Otherwise the translation is refused with the reason.
+
+`riscvsim run` shows the printed text above the registers. `--json` and the
+`mcp` tools have it in the field `printed`.
 
 ## Resource limits
 
@@ -48,6 +89,34 @@ one produces a plain-English error that names it.
 
 The translators are built into the engine; no compiler is needed.
 `riscvsim translate --subset c|cpp|rust` prints the same lists.
+[How translations between languages work](../../sim-engine/docs/translation.md)
+says what changes on the way and what is refused.
+
+### Assembly to C
+
+`riscvsim translate --from rv32 --to c prog.s` lifts RV32 assembly to C that
+the C translator compiles back to a program with the same result. The C goes
+to stdout. A function it cannot express (a computed jump, say) is kept whole
+as commented assembly, each warning goes to stderr with its line, and the
+exit code is 3 instead of 0.
+
+```sh
+riscvsim translate --from c --to rv32 add.c -o add.s
+riscvsim translate --from rv32 --to c add.s
+```
+
+```c
+int main() {
+    int a = 7;
+    int b = 5;
+    return a + b;
+}
+```
+
+A program with no `main` that returns (the simulator's style, ending in `ecall`
+or running off its end) keeps every register it writes as a local of the same
+name, such as `int t0 = 5;`, and ends with a comment listing the registers it
+leaves set. RV64 assembly (`--from rv64 --to c`) still gives annotated pseudocode.
 
 ### C: supported
 
@@ -72,17 +141,25 @@ The translators are built into the engine; no compiler is needed.
 - recursion
 - prototypes without a body call hand-written assembly (psABI)
 - #define/#undef/#if/#ifdef
+- #include of stdio.h, stdlib.h, stdint.h, stdbool.h & string.h
+- printing with printf (%d, %i, %u, %x, %c, %s, %%, and %ld & %lld on RV64), puts & putchar
+- to C++: also structs, unions, enums, typedefs, pointers, globals & text
+- to Rust: also unsigned types & all for loops
 
 ### C: not supported yet
 
 - function pointers & pointers to arrays
 - bit-fields, flexible array members, anonymous members & function pointers in structs
 - variable-length arrays
-- floats
+- floats & other decimal numbers
 - goto
 - 64-bit integers on RV32
-- #include & standard library calls
-- enums, structs & unions in C++ or Rust output (they compile to assembly)
+- scanf & all other library functions
+- other headers
+- widths in printf, such as %5d
+- to C++: reading a union member other than the one written last
+- to Rust: structs, unions, enums, typedefs, pointers, text in variables, globals, long, bool & %x (they compile to assembly)
+- to Rust: arrays without first values & variables that may be read before they are set
 
 ### C++: supported
 
@@ -97,6 +174,8 @@ The translators are built into the engine; no compiler is needed.
 - functions (up to 7 int/bool args, including void helpers)
 - recursion
 - #define/#if preprocessor
+- #include of iostream, cstdio, cstdlib, cstdint & cstring
+- printing with std::cout, std::endl, printf, puts & putchar
 
 ### C++: not supported yet
 
@@ -106,20 +185,27 @@ The translators are built into the engine; no compiler is needed.
 - overloading
 - pointers & references
 - globals
-- strings
-- floats
-- standard library
+- std::string & text in variables
+- floats & other decimal numbers
+- std::cin, scanf & the rest of the standard library
+- other headers
+- widths in printf, such as %5d
 - enums, structs & unions in C or Rust output (they compile to assembly)
+- C integer types other than int in Rust output
 
 ### Rust: supported
 
 - i32/bool values
+- u32, i16, u16, i8, u8 & char
 - let/let mut
 - fixed local arrays
 - arithmetic & control flow
 - while/loop/for ranges
 - functions (up to 7 scalar args)
 - recursion
+- fixed text in quotes
+- printing with println! & print! ({} and {name})
+- std::process::exit as the one line of main
 
 ### Rust: not supported yet
 
@@ -128,6 +214,7 @@ The translators are built into the engine; no compiler is needed.
 - generics
 - closures & match
 - heap collections
-- strings
-- floats
-- macros & standard library
+- String
+- floats & other decimal numbers
+- widths & formats such as {:5} & {:?}
+- other macros & the rest of the standard library

@@ -26,6 +26,8 @@ pub struct Totals {
 pub trait Machine {
     const XLEN: u32;
     fn halted(&self) -> bool;
+    /// Everything the program has printed.
+    fn printed(&self) -> String;
     fn cycles(&self) -> u64;
     fn step_cycle(&mut self);
     fn regs(&self) -> [u64; 32];
@@ -44,6 +46,9 @@ macro_rules! impl_machine {
             const XLEN: u32 = $xlen;
             fn halted(&self) -> bool {
                 <$ty>::halted(self)
+            }
+            fn printed(&self) -> String {
+                String::from_utf8_lossy(<$ty>::printed(self)).into_owned()
             }
             fn cycles(&self) -> u64 {
                 self.stats().cycles
@@ -353,6 +358,8 @@ pub struct Finished {
     pub program_len: usize,
     pub initial: [u64; 32],
     pub regs: [u64; 32],
+    /// What the program printed.
+    pub printed: String,
     pub totals: Totals,
     pub outcome: Outcome,
 }
@@ -374,7 +381,22 @@ fn finish<M: Machine>(mut m: M, program_len: usize, limit: u64) -> Finished {
         m.step_cycle();
     }
     let outcome = if m.halted() { halt_outcome(&m) } else { Outcome::Limit };
-    Finished { program_len, initial, regs: m.regs(), totals: m.totals(), outcome }
+    Finished { program_len, initial, regs: m.regs(), printed: m.printed(), totals: m.totals(), outcome }
+}
+
+/// Printed text for the terminal. Only line ends and tabs may act on the
+/// screen; other control characters show as a question mark.
+pub fn visible(text: &str) -> String {
+    text.replace("\r\n", "\n").chars().map(|c| if c.is_control() && !matches!(c, '\n' | '\t') { '?' } else { c }).collect()
+}
+
+/// The part of a report about what the program printed, with an empty line
+/// after it. Nothing when it printed nothing.
+pub fn printed_part(printed: &str, p: &Paint) -> String {
+    match visible(printed) {
+        text if text.is_empty() => String::new(),
+        text => format!("{}\n{}\n\n", p.bold("It printed:"), text.strip_suffix('\n').unwrap_or(&text)),
+    }
 }
 
 fn execute<M: Machine>(mut m: M, n_instrs: usize, name: &str, opts: &RunOpts) -> ExitCode {
@@ -445,6 +467,7 @@ fn execute<M: Machine>(mut m: M, n_instrs: usize, name: &str, opts: &RunOpts) ->
     let outcome = outcome.unwrap_or_else(|| halt_outcome(&m));
 
     let final_regs = m.regs();
+    print!("{}", printed_part(&m.printed(), &p));
     for line in register_table(&initial, &final_regs, M::XLEN, &p) {
         println!("{line}");
     }

@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "riscvsim-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde-wasm-bindgen",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "sim-engine"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]

@@ -1,0 +1,29 @@
+            load-use.s                                                       cycle 7 of 10
+            RISC-V, 5 instructions                                ━━━━━━━━━━━━━━━━━━━━━━━━
+            line 9, waiting
+
+
+ ╭─ RISC-V ───────────────────────────────────╮ ╭─ Registers ─ Memory ─ C ────────────────╮
+ │                                            │ │                                         │
+ │    1  # the add needs t1 one cycle before… │ │  t0    0x10000000                       │
+ │    2  .data                                │ │  t1    0                                │
+ │    3  value:  .word 41                     │ │  t2    0                                │
+ │    4                                       │ │  t3    1                                │
+ │    5  .text                                │ │                                         │
+ │    6  addi t3, zero, 1                     │ │                                         │
+ │    7  la   t0, value                       │ │                                         │
+ │    8  lw   t1, 0(t0)                       │ │                                         │
+ │ ❯  9  add  t2, t1, t3                      │ │                                         │
+ ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────────────────────────────────────╮
+ │  Fetch          → Decode         → Execute        → Memory         → Write back        │
+ │  empty            add t2, t1, t3   waiting          lw t1, 0(t0)     addi t0, t0, 0    │
+ ╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+    add waits one cycle. It needs t1, and lw is still reading it from memory.
+
+
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  Enter step   ← back   Space play   Tab next view   / commands

@@ -1,0 +1,29 @@
+            long.c                                                         cycle 12 of 221
+            C, 114 instructions                                   ━━━━━━━━━━━━━━━━━━━━━━━━
+            line 5
+
+
+ ╭─ C ────────────────────────────────────────╮ ╭─ RISC-V ─ Registers ─ Memory ───────────╮
+ │                                            │ │                                         │
+ │    1  #include <stdio.h>                   │ │   li    t0, 12                          │
+ │    2  int main() {                         │ │   sw    t0, 32(sp)   # first            │
+ │    3      int first = 12;                  │ │   li    t0, 30                          │
+ │    4      int second = 30;                 │ │   sw    t0, 36(sp)   # second           │
+ │ ❯  5      printf("one %d two %d three %d   │ │ ❯ la    a0, __text1                     │
+ │             four %d five %d\n", first,     │ │   li    a7, 4   # print text            │
+ │             second, first + second, first… │ │   ecall                                 │
+ │    6      printf("one %d two %d three %d…  │ │   lw    t0, 32(sp)   # first            │
+ │    7      return 0;                        │ │   mv    a0, t0                          │
+ ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────────────────────────────────────╮
+ │  Fetch          → Decode         → Execute        → Memory         → Write back        │
+ │  li a7, 4         addi a0, a0, 0   lui a0, 0x10000  sw t0, 36(sp)    li t0, 30         │
+ ╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+    lui makes the number 0x10000000 for a0.
+    first 12
+
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  Enter next line   → one cycle   ← back   Space play   Tab next view   / commands

@@ -29,6 +29,10 @@ pub const MAX_DATA_BYTES: usize = crate::DATA_SIZE as usize;
 /// Largest single `read_memory` request; longer requests are truncated
 /// to this many bytes instead of allocating whatever the caller asked for.
 pub const MAX_MEMORY_READ_BYTES: usize = 16 * 1024 * 1024;
+/// Most text one run may print.
+pub const MAX_PRINTED_BYTES: usize = 64 * 1024;
+/// How far one print looks for the zero byte at the end of its text.
+pub const MAX_PRINTED_TEXT_BYTES: usize = 4 * 1024;
 /// Default per-run step (cycle) limit; callers may pass their own.
 pub const DEFAULT_STEP_LIMIT: u64 = crate::DEFAULT_MAX_CYCLES;
 

@@ -1,24 +1,24 @@
- ❯_ riscvsim v0.3.1  ·  branch-loop.s  ·  cycle 7        ✕
-╭──────────────────────────────────────────────────────────╮
-│  Pipeline    Registers · Memory                          │
-│ IF  —                                                    │
-│ ID  addi t2, zero, 99                          ✗ flushed │
-│ EX  bne t0, zero, loop                ◂ x5=2 from EX/MEM │
-│ MEM addi t0, t0, -1                           0x0000000c │
-│ WB  addi t1, t1, 1                            0x00000008 │
-│                                                          │
-│✗ The branch was wrong (bne was guessed not taken, but it │
-│  was taken), so one instruction was thrown away.         │
-│cycles 7 · instr 3 · CPI 2.33 · stalls 0 · flushed 1      │
-╰──────────────────────────────────────────────────────────╯
-╭ terminal ────────────────────────────────────────────────╮
-│Assembling program...                                     │
-│✓ assembled 6 instructions                                │
-│addi t0, zero, 3  x5: 0 -> 3                              │
-│addi t1, zero, 0  x6: 0 -> 0                              │
-│addi t1, t1, 1  x6: 0 -> 1                                │
-╰──────────────────────────────────────────────────────────╯
- [ Assemble ]  [ ◀ Back ]  [ Step ▶ ]  [ ▶ Run ]
- speed ├━━━━━━━●───────┤ 10 cyc/s sample ▾ branch-loop.s
-> Press Enter for commands
- cycle 7, pc 0x00000008         → step · space run · q quit
+ branch-loop.s   cycle 7 of 20, line 7
+ ╭─ RISC-V ───────────────────────────────────────────────╮
+ │    6  addi t0, t0, -1                                  │
+ │ ❯  7  bne  t0, zero, loop                              │
+ │    8  addi t2, zero, 99                                │
+ ╰────────────────────────────────────────────────────────╯
+ ╭─ Registers ─ Memory ─ C ───────────────────────────────╮
+ │  t0    3                                               │
+ │  t1    0 → 1                                           │
+ │  t2    0                                               │
+ ╰────────────────────────────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────╮
+ │  Fetch        empty                                    │
+ │  Decode       dropped                                  │
+ │  Execute      bne t0, zero, loop                       │
+ │  Memory       addi t0, t0, -1                          │
+ │  Write back   addi t1, t1, 1                           │
+ ╰────────────────────────────────────────────────────────╯
+    The processor guessed the branch wrong, so it drops one
+    instruction and fetches the right one.
+ ──────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────
+  Enter step  ← back  Space play  Tab next view  / commands

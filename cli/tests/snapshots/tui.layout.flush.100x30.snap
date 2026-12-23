@@ -1,30 +1,30 @@
- ❯_ riscvsim v0.3.1  ·  branch-loop.s  ·  cycle 7  ·  pc 0x00000008                              ✕
-╭ source · branch-loop.s ────────────╮╭────────────────────────────────────────────────────────────╮
-│  1 # a 3x loop: the predictor miss…││  Pipeline    Registers · Memory                            │
-│  2 addi t0, zero, 3                ││ IF  Fetch     —                                            │
-│  3 addi t1, zero, 0                ││ ID  Decode    addi t2, zero, 99                  ✗ flushed │
-│  4 loop:                           ││ EX  Execute   bne t0, zero, loop        ◂ x5=2 from EX/MEM │
-│  5 addi t1, t1, 1 ‹WB›             ││ MEM Memory    addi t0, t0, -1                   0x0000000c │
-│  6 addi t0, t0, -1 ‹MEM›           ││ WB  Writeback addi t1, t1, 1                    0x00000008 │
-│▶ 7 bne  t0, zero, loop ‹EX›        ││                                                            │
-│  8 addi t2, zero, 99               ││✗ The branch was wrong (bne was guessed not taken, but it   │
-│                                    ││  was taken), so one instruction was thrown away.           │
-│                                    ││forward x5: EX/MEM → EX (rs1)                               │
-│                                    ││✗ flushed (ID): addi t2, zero, 99                           │
-│                                    ││predicted not-taken, was taken (✗ mispredicted) ▮▮▯▯        │
-│                                    ││                                                            │
-│                                    ││                                                            │
-│                                    ││                                                            │
-│                                    ││cycles 7 · instr 3 · CPI 2.33 · stalls 0 · flushed 1        │
-╰────────────────────────────────────╯╰────────────────────────────────────────────────────────────╯
-╭ terminal ────────────────────────────────────────────────────────────────────────────────────────╮
-│Assembling program...                                                                             │
-│✓ assembled 6 instructions                                                                        │
-│addi t0, zero, 3  x5: 0 -> 3                                                                      │
-│addi t1, zero, 0  x6: 0 -> 0                                                                      │
-│addi t1, t1, 1  x6: 0 -> 1                                                                        │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- [ Assemble ]  [ ◀ Back ]  [ Step ▶ ]  [ ▶ Run ]  [ ⟲ Reset ]
- speed ├━━━━━━━●───────┤ 10 cyc/s sample ▾ branch-loop.s
-> Press Enter for commands
- cycle 7, pc 0x00000008          → step · ← back · space run · +/- speed 10 cyc/s · ? help · q quit
+            branch-loop.s                                                            cycle 7 of 20
+            RISC-V, 6 instructions                                        ━━━━━━━━━━━━━━━━━━━━━━━━
+            line 7
+
+
+ ╭─ RISC-V ───────────────────────────────────────╮ ╭─ Registers ─ Memory ─ C ────────────────────╮
+ │                                                │ │                                             │
+ │    1  # a 3x loop: the predictor misses cold,… │ │  t0    3                                    │
+ │    2  addi t0, zero, 3                         │ │  t1    0 → 1                                │
+ │    3  addi t1, zero, 0                         │ │  t2    0                                    │
+ │    4  loop:                                    │ │                                             │
+ │    5  addi t1, t1, 1                           │ │                                             │
+ │    6  addi t0, t0, -1                          │ │                                             │
+ │ ❯  7  bne  t0, zero, loop                      │ │                                             │
+ │    8  addi t2, zero, 99                        │ │                                             │
+ │                                                │ │                                             │
+ │                                                │ │                                             │
+ ╰────────────────────────────────────────────────╯ ╰─────────────────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────────────────────────────────────────────╮
+ │  Fetch           → Decode          → Execute         → Memory          → Write back            │
+ │  empty             dropped           bne t0,zero,loop  addi t0, t0, -1   addi t1, t1, 1        │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+    The processor guessed the branch wrong, so it drops one instruction and fetches the right one.
+
+
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+  Enter step   ← back   Space play   Tab next view   / commands

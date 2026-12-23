@@ -229,6 +229,7 @@ pub fn widen(s: p32::Snapshot) -> p64::Snapshot {
         },
         log: s.log.into_iter().map(widen_log).collect(),
         can_step_back: s.can_step_back,
+        printed: s.printed,
     }
 }
 

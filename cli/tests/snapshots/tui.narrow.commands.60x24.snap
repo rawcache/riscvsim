@@ -1,0 +1,24 @@
+ add-forward.s   ready
+ ╭─ RISC-V ───────────────────────────────────────────────╮
+ │    1  # each add uses the previous result (watch the…  │
+ │    2  addi t0, zero, 5                                 │
+ │    3  addi t1, t0, 3                                   │
+ ╰────────────────────────────────────────────────────────╯
+ ╭─ Registers ─ Memory ─ C ───────────────────────────────╮
+ │  t0    0                                               │
+ │  t1    0                                               │
+ ╰────────────────────────────────────────────────────────╯
+ ╭─ Commands ──────────────────────────────────── 8 of 8 ─╮
+ │  ❯ /examples     pick a program to try                 │
+ │    /new          write your own                        │
+ │    /open         open a file                           │
+ │    /to           see it in another language            │
+ │    /finish       jump to the answer                    │
+ │    /restart      go back to the start                  │
+ │    /speed        slow, normal or fast                  │
+ │    /keys         every key on one page                 │
+ ╰────────────────────────────────────────────────────────╯
+ ──────────────────────────────────────────────────────────
+  ❯ /
+ ──────────────────────────────────────────────────────────
+  ↑ ↓ choose   Enter use it   Esc close   Type to filter

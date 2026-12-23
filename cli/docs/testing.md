@@ -2,8 +2,8 @@
 
 Each of the three projects has its own suite. None needs the network.
 
-See also: [architecture](architecture.md) · [limits](limits.md) ·
-[lessons](lessons.md) · [contributing](../../.github/CONTRIBUTING.md)
+See also: [architecture](architecture.md), [limits](limits.md),
+[lessons](lessons.md), [contributing](../../.github/CONTRIBUTING.md)
 
 ```sh
 (cd sim-engine && cargo test --locked --offline)

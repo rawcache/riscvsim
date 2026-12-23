@@ -1,0 +1,29 @@
+            add-forward.s                                                     cycle 5 of 7
+            RISC-V, 3 instructions                                ━━━━━━━━━━━━━━━━━━━━━━━━
+            line 4
+
+
+ ╭─ RISC-V ───────────────────────────────────╮ ╭─ Registers ─ Memory ─ C ────────────────╮
+ │                                            │ │                                         │
+ │    1  # each add uses the previous result… │ │  t0    0 → 5                            │
+ │    2  addi t0, zero, 5                     │ │  t1    0                                │
+ │    3  addi t1, t0, 3                       │ │  t2    0                                │
+ │ ❯  4  add  t2, t1, t0                      │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────╯
+ ╭─ Commands ──────────────────────────────────────────────────────────────────── 8 of 8 ─╮
+ │  ❯ /examples     pick a program to try                                                 │
+ │    /new          write your own                                                        │
+ │    /open         open a file                                                           │
+ │    /to           see it in another language                                            │
+ │    /finish       jump to the answer                                                    │
+ │    /restart      go back to the start                                                  │
+ │    /speed        slow, normal or fast                                                  │
+ │    /keys         every key on one page                                                 │
+ │                                                                                        │
+ ╰────────────────────────────────────────────────────────────────────────────────────────╯
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  ❯ /
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  ↑ ↓ choose   Enter use it   Esc close   Type to filter

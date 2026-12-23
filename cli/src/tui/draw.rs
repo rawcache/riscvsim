@@ -1,114 +1,136 @@
 //! All TUI rendering. State lives in `App`; this module turns it into a
 //! frame and records the clickable hit regions for the mouse handler.
+//!
+//! The screen, top to bottom: the logo with the program's name and
+//! progress, panels for the program and a view, a panel for the pipeline,
+//! one sentence about the cycle, the input line between two rules, and the
+//! keys that work now. Popups sit at the bottom, over the pipeline and the
+//! input; the panels above shrink to make room, so none is ever cut off.
 
-use super::app::{
-    Act, App, Gate, Hit, Tab, FWD_TRAVEL_MS, REG_FLASH_MS, SPEEDS, STAGE_PULSE_MS, TOUR_STEPS,
-};
-use super::logo;
-use super::samples::SAMPLES;
-use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::symbols::border;
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
-use ratatui::Frame;
+use super::app::{Act, App, Gate, Hit, Popup, View};
+use super::code::Lang;
+use super::commands::{COMMANDS, MORE};
+use super::logo::{self, Fill};
+use super::samples::{EXAMPLES, PROCESSOR_EXAMPLES};
+use super::theme::{self, Th, Tone, GREEN, LINE, ROW, SOFT};
+use crate::explain::{self, Kind};
 use crate::machine::{self, StageState};
-use std::time::Instant;
+use crate::term::{char_width, text_width, wrap, wrap_at_most};
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
+use ratatui::Frame;
 
-use crate::term::{char_width, text_width};
+const STAGES: [(&str, &str); 5] =
+    [("IF", "Fetch"), ("ID", "Decode"), ("EX", "Execute"), ("MEM", "Memory"), ("WB", "Write back")];
 
-// Registers are labelled x0 to x31, the names every lesson and "why"
-// line uses (ABI names such as sp appear only in run's register table).
-const STAGE_LABELS: [(&str, &str); 5] = [
-    ("IF", "Fetch"),
-    ("ID", "Decode"),
-    ("EX", "Execute"),
-    ("MEM", "Memory"),
-    ("WB", "Writeback"),
+/// What each stage does, for the start screen.
+const STAGE_WORK: [&str; 5] = [
+    "get the next instruction",
+    "read what it asks for",
+    "do the math",
+    "load or store a value",
+    "save the result",
 ];
 
-const ASCII_BORDER: border::Set = border::Set {
-    top_left: "+",
-    top_right: "+",
-    bottom_left: "+",
-    bottom_right: "+",
-    vertical_left: "|",
-    vertical_right: "|",
-    horizontal_top: "-",
-    horizontal_bottom: "-",
-};
+/// The narrowest and shortest windows the screen is drawn in.
+const MIN_WIDTH: u16 = 60;
+const MIN_HEIGHT: u16 = 20;
+/// From this width the program and the view sit side by side.
+const SIDE_BY_SIDE: u16 = 80;
+/// From this height panels have an empty row under their title.
+const ROOMY: u16 = 28;
+/// Below this height the pipeline has no border.
+const SHORT: u16 = 24;
+/// Rows for the rule, the input, the second rule and the keys.
+const INPUT_ROWS: u16 = 4;
+/// The most choices a popup shows at once.
+const MOST_CHOICES: u16 = 10;
 
-struct Th {
-    color: bool,
-    unicode: bool,
+fn bold() -> Style {
+    Style::new().add_modifier(Modifier::BOLD)
 }
 
-impl Th {
-    fn fg(&self, c: Color) -> Style {
-        if self.color {
-            Style::new().fg(c)
-        } else {
-            Style::new()
-        }
-    }
-    fn accent(&self) -> Style {
-        self.fg(Color::Green)
-    }
-    fn warn(&self) -> Style {
-        self.fg(Color::Yellow)
-    }
-    fn err(&self) -> Style {
-        self.fg(Color::Red)
-    }
-    fn info(&self) -> Style {
-        self.fg(Color::Cyan)
-    }
-    fn ok(&self) -> Style {
-        self.fg(Color::Green)
-    }
-    fn dim(&self) -> Style {
-        if self.color {
-            Style::new().fg(Color::DarkGray)
-        } else {
-            Style::new().add_modifier(Modifier::DIM)
-        }
-    }
-    fn border_set(&self) -> border::Set {
-        if self.unicode {
-            border::ROUNDED
-        } else {
-            ASCII_BORDER
-        }
-    }
-    fn sym(&self, uni: &'static str, ascii: &'static str) -> &'static str {
-        if self.unicode {
-            uni
-        } else {
-            ascii
-        }
-    }
+fn italic() -> Style {
+    Style::new().add_modifier(Modifier::ITALIC)
 }
 
-/// `s` cut to at most `w` columns, ending in `…` when it was cut.
-fn trunc(s: &str, w: usize) -> String {
+/// `s` in at most `w` columns, cut between words. Only a first word wider
+/// than the room is cut itself.
+fn fit(s: &str, w: usize, unicode: bool) -> String {
     if text_width(s) <= w {
         return s.to_string();
     }
-    let keep = if w <= 1 { w } else { w - 1 };
-    let mut out = String::new();
+    let ellipsis = if unicode { "…" } else { "~" };
+    let room = w.saturating_sub(1);
     let mut used = 0;
-    for c in s.chars() {
-        let cw = char_width(c);
-        if used + cw > keep {
+    let mut end = 0;
+    let mut word_end = 0;
+    let mut before = ' ';
+    for (i, c) in s.char_indices() {
+        if c == ' ' && before != ' ' {
+            word_end = i;
+        }
+        if used + char_width(c) > room {
             break;
         }
-        used += cw;
-        out.push(c);
+        used += char_width(c);
+        end = i + c.len_utf8();
+        before = c;
     }
-    if w > 1 {
-        out.push('…');
+    let cut = if s[..word_end].trim().is_empty() { end } else { word_end };
+    format!("{}{ellipsis}", &s[..cut])
+}
+
+/// Keep the editing end visible, even for a long path or a wide character.
+fn input_tail(text: &str, width: usize) -> &str {
+    let mut used = 0;
+    for (i, ch) in text.char_indices().rev() {
+        used += char_width(ch);
+        if used > width {
+            return &text[i + ch.len_utf8()..];
+        }
     }
-    out
+    text
+}
+
+fn put(f: &mut Frame, x: u16, y: u16, w: u16, line: impl Into<Line<'static>>) {
+    let area = Rect::new(x, y, w, 1).intersection(f.area());
+    f.render_widget(Paragraph::new(line.into()), area);
+}
+
+/// Color a row from edge to edge, keeping the text on it.
+fn fill(f: &mut Frame, x: u16, y: u16, w: u16, style: Style) {
+    let area = Rect::new(x, y, w, 1).intersection(f.area());
+    f.buffer_mut().set_style(area, style);
+}
+
+/// A rounded border around `area`, with a title in its top edge.
+fn panel(f: &mut Frame, th: &Th, area: Rect, tone: Tone, title: Option<Span<'static>>) {
+    let style = th.fg(tone);
+    let across = th.sym("─", "-").repeat(area.width as usize - 2);
+    let edge = |left: &str, right: &str| Span::styled(format!("{left}{across}{right}"), style);
+    put(f, area.x, area.y, area.width, edge(th.sym("╭", "+"), th.sym("╮", "+")));
+    put(f, area.x, area.bottom() - 1, area.width, edge(th.sym("╰", "+"), th.sym("╯", "+")));
+    for y in area.y + 1..area.bottom() - 1 {
+        put(f, area.x, y, 1, Span::styled(th.sym("│", "|"), style));
+        put(f, area.right() - 1, y, 1, Span::styled(th.sym("│", "|"), style));
+    }
+    if let Some(title) = title {
+        let w = text_width(&title.content) as u16;
+        put(f, area.x + 2, area.y, w, title);
+    }
+}
+
+/// The rows inside a panel, below the empty one that roomy windows have.
+fn inside(area: Rect, roomy: bool) -> Rect {
+    let gap = u16::from(roomy && area.height > 4);
+    Rect::new(area.x + 1, area.y + 1 + gap, area.width - 2, area.height - 2 - gap)
+}
+
+fn title(th: &Th, text: &str) -> Span<'static> {
+    Span::styled(format!(" {text} "), th.strong())
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
@@ -118,53 +140,35 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 }
 
-/// Non-UTF-8 terminals: swap every non-ASCII cell for an ASCII stand-in,
-/// cell for cell, so the layout is unchanged and nothing prints as mojibake.
+/// Terminals without Unicode: the layout already uses ASCII symbols, so
+/// this only catches what a program or a path brings with it.
 fn ascii_fallback(f: &mut Frame) {
     let area = f.area();
     let buf = f.buffer_mut();
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
             let cell = &mut buf[(x, y)];
-            let sym = cell.symbol();
-            if sym.is_ascii() {
-                continue;
+            if !cell.symbol().is_ascii() {
+                cell.set_symbol("?");
             }
-            let ascii = match sym.chars().next().unwrap_or(' ') {
-                '·' | '•' | '●' => "*",
-                '…' => ".",
-                '‹' | '←' | '◀' | '⟵' => "<",
-                '›' | '→' | '▶' | '⟶' => ">",
-                '↑' | '▲' => "^",
-                '↓' | '▼' | '▾' => "v",
-                '—' | '–' | '─' | '━' | '═' | '╌' => "-",
-                '│' | '┃' | '║' | '╎' => "|",
-                '✕' | '✗' | '×' => "x",
-                '✓' => "+",
-                '┌' | '┐' | '└' | '┘' | '├' | '┤' | '┬' | '┴' | '┼' | '╭' | '╮' | '╰' | '╯' => "+",
-                c if c.is_whitespace() => " ",
-                _ => "?",
-            };
-            cell.set_symbol(ascii);
         }
     }
 }
 
 fn draw_frame(f: &mut Frame, app: &mut App) {
     app.hits.clear();
-    let th = Th {
-        color: app.caps.color,
-        unicode: app.caps.unicode,
-    };
+    app.rect_source = Rect::default();
+    app.rect_view = Rect::default();
+    let th = Th { color: app.caps.color, unicode: app.caps.unicode, depth: app.depth, light: app.light() };
     let area = f.area();
 
-    if area.width < MIN_WIDTH || area.height < 20 {
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         let msg = Paragraph::new(vec![
             Line::from(""),
-            Line::from(Span::styled("riscvsim needs a bigger window", Style::new().add_modifier(Modifier::BOLD))),
-            Line::from(format!("now {}x{}, needs at least {MIN_WIDTH}x20", area.width, area.height)),
+            Line::from(Span::styled("riscvsim needs a bigger window", bold())),
+            Line::from(format!("now {}x{}, needs at least {MIN_WIDTH}x{MIN_HEIGHT}", area.width, area.height)),
             Line::from(""),
-            Line::from(Span::styled("make the window larger, or press q to quit", th.dim())),
+            Line::from("make the window larger, or press Ctrl+C to quit"),
         ])
         .wrap(Wrap { trim: true })
         .centered();
@@ -172,1667 +176,1392 @@ fn draw_frame(f: &mut Frame, app: &mut App) {
         return;
     }
 
-    match app.gate {
-        Gate::Welcome => {
-            draw_welcome(f, app, &th);
-            return;
-        }
-        Gate::Done => {}
-    }
-
-    let [header, body, term, controls, prompt, status] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(12),
-        Constraint::Length(7),
-        Constraint::Length(2),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-
-    // Below 80 columns the source pane folds away and the pipeline gets the
-    // whole width (each stage row still names the instruction).
-    draw_header(f, app, &th, header);
-    if area.width >= SOURCE_PANE_MIN {
-        let [src, right] =
-            Layout::horizontal([Constraint::Percentage(38), Constraint::Percentage(62)]).areas(body);
-        app.rect_source = src;
-        draw_source(f, app, &th, src);
-        draw_right(f, app, &th, right);
+    let input = area.height - INPUT_ROWS;
+    let popup = app.popup();
+    let commands = !app.help_open && popup.is_none() && !app.suggestions().is_empty();
+    // Popups end above the keys, everything else above the input.
+    let end = area.height - if area.height >= SHORT { 2 } else { 1 };
+    let top = if app.help_open {
+        draw_keys(f, &th, end)
+    } else if let Some(popup) = popup {
+        draw_popup(f, app, &th, popup, end)
+    } else if commands {
+        draw_commands(f, app, &th, input)
     } else {
-        app.rect_source = body;
-        draw_right(f, app, &th, body);
-    }
-    app.rect_terminal = term;
-    draw_terminal(f, app, &th, term);
-    draw_controls(f, app, &th, controls);
-    draw_prompt(f, app, &th, prompt);
-    draw_status(f, app, &th, status);
-
-    if app.menu_open {
-        draw_sample_menu(f, app, &th, controls);
-    }
-    if app.help_open {
-        draw_help(f, app, &th, area);
-    }
-    if app.tour.is_some() {
-        draw_tour(f, app, &th, area);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Startup gate: the welcome screen.
-// ---------------------------------------------------------------------------
-
-fn draw_welcome(f: &mut Frame, app: &App, th: &Th) {
-    let area = f.area();
-    let version = concat!("v", env!("CARGO_PKG_VERSION"));
-    let release = app
-        .update_status
-        .lock()
-        .ok()
-        .and_then(|guard| guard.clone());
-
-    let mut left: Vec<Line> = vec![
-        Line::from(""),
-        Line::styled(
-            "Welcome to riscvsim!",
-            Style::new().add_modifier(Modifier::BOLD),
-        )
-        .centered(),
-        Line::from(""),
-    ];
-    let frame_style = th.accent();
-    let glyph_style = Style::new().add_modifier(Modifier::BOLD);
-    for row in logo::chip(th.unicode) {
-        let spans: Vec<Span> = row
-            .chars()
-            .map(|c| {
-                Span::styled(
-                    c.to_string(),
-                    if logo::is_glyph_char(c) {
-                        glyph_style
-                    } else {
-                        frame_style
-                    },
-                )
-            })
-            .collect();
-        left.push(Line::from(spans).centered());
-    }
-    left.push(Line::from(""));
-    left.push(Line::styled(
-        format!("{version} | {} 5-stage pipeline", if app.xlen == 64 { "RV64IM" } else { "RV32IM" }),
-        th.dim(),
-    ));
-    left.push(Line::styled(format!("file: {}", app.file_name), th.dim()));
-    left.push(Line::styled(
-        format!("cwd: {}", trunc(&app.working_dir, 31)),
-        th.dim(),
-    ));
-
-    let bullet = th.sym("·", "*");
-    let key = |k: &str, what: &str| {
-        Line::from(vec![
-            Span::styled(format!(" {bullet} "), th.dim()),
-            Span::styled(format!("{k:<12}"), Style::new().add_modifier(Modifier::BOLD)),
-            Span::styled(what.to_string(), th.dim()),
-        ])
+        input
     };
-    let mut right: Vec<Line> = vec![
-        Line::from(""),
-        Line::styled("Watch RISC-V run, cycle by cycle", Style::new().add_modifier(Modifier::BOLD)),
-        Line::styled(" through a real 5-stage pipeline.", th.dim()),
-        Line::from(""),
-        Line::styled("Try", Style::new().add_modifier(Modifier::BOLD)),
-        key("/demo", "run a sample program"),
-        key("/run prog.s", "run your own file"),
-        key(th.sym("→", ">"), "then step one cycle"),
-        Line::from(""),
-        Line::styled("Help", Style::new().add_modifier(Modifier::BOLD)),
-        key("/help", "every command"),
-        key("?", "keyboard shortcuts"),
-    ];
-    if let Some(status) = &release {
-        if status.update_available {
-            right.push(Line::from(""));
-            right.push(Line::styled(
-                format!("{} {} available", th.sym("▲", "^"), status.latest),
-                th.warn().add_modifier(Modifier::BOLD),
-            ));
-            right.push(Line::styled("  Run /doctor for update steps", th.warn()));
-        }
-    }
-
-    // Narrow windows: one column, the words first and no logo.
-    let narrow = area.width < 72;
-    if narrow {
-        let details: Vec<Line> = left.split_off(left.len() - 3);
-        left.truncate(2);
-        left.append(&mut right);
-        left.push(Line::from(""));
-        left.extend(details);
-    }
-    let left_w = if narrow { area.width.saturating_sub(4) } else { 36u16 };
-    let right_w = 40u16;
-    let box_w = if narrow { area.width.saturating_sub(2) } else { (left_w + right_w + 3).min(area.width.saturating_sub(2)) };
-    let rows = left.len().max(right.len()) as u16;
-    let box_h = rows + 2;
-    let bx = (area.width.saturating_sub(box_w)) / 2;
-    let by = (area.height.saturating_sub(box_h + 4)) / 2;
-    let rect = Rect::new(bx, by, box_w, box_h.min(area.height.saturating_sub(3)));
-
-    let block = Block::bordered()
-        .border_set(th.border_set())
-        .border_style(th.accent())
-        .title(Line::from(vec![
-            Span::styled(" riscvsim ", th.accent().add_modifier(Modifier::BOLD)),
-            Span::styled(format!("{version} "), th.dim()),
-        ]));
-    let inner = block.inner(rect);
-    f.render_widget(block, rect);
-
-    let [left_area, divider, right_area] = Layout::horizontal([
-        Constraint::Length(left_w),
-        Constraint::Length(1),
-        Constraint::Min(10),
-    ])
-    .areas(inner);
-    if narrow {
-        f.render_widget(Paragraph::new(left), inner);
+    if app.gate == Gate::Welcome {
+        draw_start(f, app, &th, top);
     } else {
-        draw_welcome_columns(f, th, area, left, divider, left_area, right, right_area);
+        draw_program_screen(f, app, &th, top, app.help_open || popup.is_some() || commands);
     }
-    draw_welcome_prompt(f, app, th, area, rect, release);
+    if !app.help_open && popup.is_none() {
+        draw_input(f, app, &th, input);
+    }
+    draw_footer(f, app, &th, area.height - 1);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_welcome_columns(
-    f: &mut Frame,
-    th: &Th,
-    area: Rect,
-    left: Vec<Line<'static>>,
-    divider: Rect,
-    left_area: Rect,
-    right: Vec<Line<'static>>,
-    right_area: Rect,
-) {
-    f.render_widget(Paragraph::new(left), left_area);
-    let buf = f.buffer_mut();
-    for y in divider.y..divider.bottom() {
-        if divider.x < area.right() {
-            buf[(divider.x, y)]
-                .set_symbol(th.sym("│", "|"))
-                .set_style(th.dim());
+// ---------------------------------------------------------------------------
+// Logo and the lines beside it
+// ---------------------------------------------------------------------------
+
+fn draw_logo(f: &mut Frame, th: &Th, fills: [Fill; 4]) {
+    for (row, level) in fills.into_iter().enumerate() {
+        let (x, w) = logo::bar(row as u16);
+        if !(th.color && th.unicode) {
+            put(f, x, row as u16, w, "#".repeat(w as usize));
+            continue;
         }
+        let tone = match level {
+            Fill::Level(level) => theme::LOGO[level],
+            Fill::Yellow => theme::YELLOW,
+        };
+        fill(f, x, row as u16, w, th.bg(tone));
     }
-    f.render_widget(Paragraph::new(right), right_area);
 }
 
-fn draw_welcome_prompt(
-    f: &mut Frame,
-    app: &App,
-    th: &Th,
-    area: Rect,
-    rect: Rect,
-    release: Option<crate::update::ReleaseStatus>,
-) {
-    let prompt_y = rect.bottom().min(area.bottom().saturating_sub(2));
-    let mut prompt = vec![Span::styled("> ", th.accent().add_modifier(Modifier::BOLD))];
-    if app.command_input.is_empty() {
-        prompt.push(Span::styled("Try \"/help\"", th.dim()));
+/// The start screen: what riscvsim is, above the first question.
+fn draw_start(f: &mut Frame, app: &App, th: &Th, limit: u16) {
+    let Rect { width, height, .. } = f.area();
+    let fills = if app.prefs.motion {
+        logo::launch(app.clock.now().duration_since(app.launched))
     } else {
-        prompt.push(Span::raw(app.command_input.clone()));
-    }
-    prompt.push(Span::styled(
-        " ",
-        Style::new().add_modifier(Modifier::REVERSED),
-    ));
-    f.render_widget(
-        Paragraph::new(Line::from(prompt)),
-        Rect::new(rect.x + 1, prompt_y + 1, rect.width.saturating_sub(2), 1),
-    );
-
-    let update = match release {
-        Some(status) if status.update_available => "update available; /doctor",
-        Some(_) => "current",
-        None => "updates: /doctor",
+        logo::fills(0, false, false)
     };
-    let footer = format!("{} | {update}", app.install_method.label());
-    f.render_widget(
-        Paragraph::new(Span::styled(footer, th.dim())),
-        Rect::new(rect.x + 1, prompt_y + 2, rect.width.saturating_sub(2), 1),
-    );
+    draw_logo(f, th, fills);
+    let x = logo::TEXT_COLUMN;
+    let room = width - x - 1;
+    put(f, x, 0, room, Span::styled("riscvsim", th.strong()));
+    put(f, x, 1, room, "Watch a processor run your code");
+    let update = app.update_status.lock().ok().and_then(|s| s.clone()).filter(|s| s.update_available);
+    let mut version = vec![Span::styled(format!("version {}", env!("CARGO_PKG_VERSION")), th.fg(SOFT))];
+    if let Some(update) = update {
+        version.push(Span::styled(format!(", {} is out: ", update.latest), th.fg(SOFT)));
+        version.push(Span::styled("/doctor", th.strong()));
+    }
+    put(f, x, 2, room, Line::from(version));
+
+    let top = if height >= SHORT { 5 } else { 4 };
+    let steps = STAGES.len() as u16;
+    let room = limit.saturating_sub(top);
+    let mut about = wrap("Every instruction goes through these five steps. riscvsim shows you each one.", width as usize - 6);
+    if room < steps + about.len() as u16 + 2 {
+        about = vec!["Every instruction goes through these five steps.".into()];
+    }
+    let bare = steps + about.len() as u16 + 2;
+    // The languages of a new program have the screen to themselves.
+    if room < bare || app.popup() == Some(Popup::New) {
+        return;
+    }
+    let gap = u16::from(room >= bare + 3);
+    let area = Rect::new(1, top, width - 2, bare + 3 * gap);
+    panel(f, th, area, LINE, Some(title(th, "How it works")));
+    for (i, ((stage, name), work)) in STAGES.iter().zip(STAGE_WORK).enumerate() {
+        let at = i as u16;
+        let line = vec![Span::styled(format!(" {name:<10} "), if *stage == "EX" { th.label(GREEN) } else { th.tab() }), Span::raw(format!("  {work}"))];
+        put(f, area.x + 3 + 3 * at, top + 1 + gap + at, area.width - 4 - 3 * at, Line::from(line));
+    }
+    for (i, line) in about.into_iter().enumerate() {
+        put(f, area.x + 3, top + 1 + 2 * gap + steps + i as u16, area.width - 4, Span::styled(line, th.fg(SOFT)));
+    }
+}
+
+/// The program's name and progress. Returns the first row below.
+fn draw_header(f: &mut Frame, app: &App, th: &Th) -> u16 {
+    let Rect { width, height, .. } = f.area();
+    let snap = app.snap.as_ref();
+    let cycle = snap.map_or(0, |s| s.cycle);
+    let current = app.current_line();
+    let waiting = app.current_asm().is_some_and(|(_, w)| w);
+    let done = !app.writing && snap.is_some_and(|s| s.halt.as_ref().is_some_and(|h| h.kind == "complete"));
+    let side = width >= SIDE_BY_SIDE;
+
+    let progress = if width >= 90 { 24 } else { 20 };
+    let started = cycle > 0;
+    let count = match app.trial.total {
+        Some(total) => format!("cycle {cycle} of {total}"),
+        None => format!("cycle {cycle}"),
+    };
+    let mut state = Vec::new();
+    let refused = app.refused.as_ref().and_then(|refused| refused.why.line);
+    if app.writing {
+        state.push(Span::styled("Writing", th.fg(GREEN)));
+    } else if let Some(line) = refused {
+        state.push(Span::raw(format!("line {line}")));
+    } else if let Some((line, _)) = app.errors.first() {
+        let what = if app.unsupported { "is not supported" } else { "has an error" };
+        let at = if *line > 0 { format!("line {line} {what}") } else { format!("this program {what}") };
+        state.push(Span::styled(at, th.fg(theme::RED)));
+    } else if done {
+        let done = if side { "Done".to_string() } else { format!("Done in {cycle} cycles") };
+        state.push(Span::styled(done, th.fg(GREEN)));
+    } else if app.halted() {
+        state.push(Span::styled(format!("stopped at cycle {cycle}"), th.fg(theme::RED)));
+    } else if !started {
+        state.push(Span::raw("ready"));
+    } else {
+        let line = current.map(|(line, _)| format!("line {line}"));
+        let parts: Vec<String> = (!side).then(|| count.clone()).into_iter().chain(line).collect();
+        state.push(Span::raw(parts.join(", ")));
+        if waiting {
+            state.push(Span::raw(if state.iter().all(|s| s.content.is_empty()) { "" } else { ", " }));
+            state.push(Span::styled("waiting", th.fg(theme::YELLOW)));
+        }
+    }
+    let name_style = th.strong();
+    if !side && height < ROOMY {
+        // One row, so that the stacked panels keep theirs.
+        let used: usize = state.iter().map(|s| text_width(&s.content)).sum();
+        let name = fit(&app.file_name, (width as usize).saturating_sub(used + 5), th.unicode);
+        let mut line = vec![Span::styled(name, name_style), Span::raw("   ")];
+        line.extend(state);
+        put(f, 1, 0, width - 2, Line::from(line));
+        return 1;
+    }
+    draw_logo(f, th, logo::fills(if app.prefs.motion && !app.writing { cycle } else { 0 }, waiting, done));
+    let x = logo::TEXT_COLUMN;
+    let room = width - x - if side { progress + 4 } else { 1 };
+    put(f, x, 0, room, Span::styled(fit(&app.file_name, room as usize, th.unicode), name_style));
+    let language = match (app.lang, app.xlen) {
+        (Lang::Asm, 64) => "RISC-V 64-bit".to_string(),
+        (lang, 64) if app.assembled() || app.writing => format!("{} on 64-bit RISC-V", lang.name()),
+        (lang, _) => lang.name().to_string(),
+    };
+    let n = app.listing.len();
+    let size = if n == 1 { "1 instruction".to_string() } else { format!("{n} instructions") };
+    let what = if app.assembled() || (app.writing && n > 0) { format!("{language}, {size}") } else { language };
+    put(f, x, 1, room, Span::styled(what, th.fg(SOFT)));
+    put(f, x, 2, width - x - 1, Line::from(state));
+    if side && app.assembled() && started && !app.writing && app.refused.is_none() {
+        let w = text_width(&count) as u16;
+        put(f, width - 2 - w, 0, w, Span::styled(count, bold()));
+        if let Some(total) = app.trial.total {
+            let past = (cycle.min(total) * u64::from(progress)).div_ceil(total.max(1)) as usize;
+            let rest = if th.color { th.sym("━", "-") } else { th.sym("─", "-") };
+            put(
+                f,
+                width - 2 - progress,
+                1,
+                progress,
+                Line::from(vec![
+                    Span::styled(th.sym("━", "=").repeat(past), th.fg(GREEN)),
+                    Span::styled(rest.repeat(progress as usize - past), th.fg(LINE)),
+                ]),
+            );
+        }
+    }
+    if height >= SHORT { logo::ROWS + 1 } else { logo::ROWS }
 }
 
 // ---------------------------------------------------------------------------
-// Header / status
+// The program screen
 // ---------------------------------------------------------------------------
 
-fn draw_header(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
-    let mut left = vec![
-        Span::raw(" "),
-        Span::styled(
-            logo::mini_mark(th.unicode),
-            th.accent().add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" riscvsim ", Style::new().add_modifier(Modifier::BOLD)),
-        Span::styled(concat!("v", env!("CARGO_PKG_VERSION")), th.dim()),
-    ];
-    // file · [RV64 ·] cycle · pc, keeping whole items that fit before the ✕.
-    let mut items = vec![app.file_name.clone()];
-    if app.xlen == 64 {
-        items.push("RV64".into());
+/// Everything between the top and `limit`. Under a popup (`covered`) only
+/// the program and the view are left.
+fn draw_program_screen(f: &mut Frame, app: &mut App, th: &Th, limit: u16, covered: bool) {
+    let Rect { width, height, .. } = f.area();
+    let side = width >= SIDE_BY_SIDE;
+    let roomy = height >= ROOMY;
+    if covered && limit < logo::ROWS {
+        // Only the name fits above a page this long.
+        let room = width - logo::TEXT_COLUMN - 1;
+        let name = fit(&app.file_name, room as usize, th.unicode);
+        put(f, logo::TEXT_COLUMN, 0, room, Span::styled(name, th.strong()));
+        return;
     }
-    if let Some(snap) = &app.snap {
-        items.push(format!("cycle {}", snap.cycle));
-        items.push(format!("pc {}", machine::addr(snap.pc)));
+    let top = draw_header(f, app, th);
+    if covered {
+        draw_body(f, app, th, top, limit);
+        return;
     }
-    let used: usize = left.iter().map(|s| text_width(&s.content)).sum();
-    let room = (area.width as usize).saturating_sub(used + 4);
-    let mut tail = String::new();
-    for item in items {
-        let next = format!("{tail}  ·  {item}");
-        if text_width(&next) > room {
+
+    let (kind, text) = match &app.notice {
+        Some((text, tone)) => (if *tone == "err" { Kind::Error } else { Kind::Plain }, text.clone()),
+        None => app.sentence(),
+    };
+    let said = wrap_at_most(&text, width as usize - 5, 4, th.unicode);
+    let border = height >= SHORT;
+    // Reading a translation, or a program that does not run, there is no
+    // instruction in any stage yet.
+    let idle = app.writing || app.at_rest().is_some() || !app.assembled();
+    let strip = match (idle, side) {
+        (true, _) => 0,
+        (_, true) => 2 + 2 * u16::from(border),
+        _ => 5 + 2 * u16::from(border),
+    };
+    // An empty row on each side of the sentence, when there is room.
+    let variables = u16::from(app.steps_by_line() && app.assembled() && !app.writing);
+    // The result has a panel of its own, so its length does not count.
+    let lines = variables + if kind == Kind::Done { 1 } else { said.len() as u16 };
+    let around = if roomy { 2 } else { u16::from(side) };
+    let talk = lines.max(2) + around;
+    let below = limit - talk - strip;
+    if kind == Kind::Done {
+        // As tall as it has to be. Printed lines give way first: the count
+        // of the rest stays, and so does everything below it.
+        let room = width as usize - 6;
+        let most = limit.saturating_sub(top + SMALLEST_BODY);
+        let mut rows = result_lines(app, th, room, &text, PRINTED_ROWS);
+        for shown in (0..PRINTED_ROWS).rev() {
+            if rows.len() as u16 + 2 > most {
+                rows = result_lines(app, th, room, &text, shown);
+            }
+        }
+        let need = rows.len() as u16 + 2;
+        let gap = u16::from(roomy && need < limit - below);
+        let below = below.min(limit.saturating_sub(need + gap));
+        draw_body(f, app, th, top, below);
+        draw_result(f, th, Rect::new(1, below, width - 2, limit - below), rows);
+        return;
+    }
+    draw_body(f, app, th, top, below);
+    let area = Rect::new(1, below, width - 2, strip);
+    if border && !idle {
+        panel(f, th, area, LINE, Some(title(th, "Pipeline")));
+    }
+    let y = area.y + u16::from(border);
+    if idle {
+        // The sentence says it all.
+    } else if side {
+        draw_strip(f, app, th, y);
+    } else {
+        draw_stage_rows(f, app, th, y);
+    }
+    let first = below + strip + if lines < talk { 1.min(around) } else { 0 };
+    let tone = match kind {
+        Kind::Error => theme::RED,
+        Kind::Stall => theme::YELLOW,
+        _ => GREEN,
+    };
+    for (i, line) in said.into_iter().enumerate() {
+        let y = first + i as u16;
+        if th.color {
+            fill(f, 2, y, 1, th.bg(tone));
+        } else {
+            put(f, 2, y, 1, th.sym("▌", "|"));
+        }
+        let style = if kind == Kind::Error { th.fg(tone).patch(italic()) } else { italic() };
+        put(f, 4, y, width - 5, Span::styled(line, style));
+    }
+    if variables > 0 {
+        draw_variables(f, app, th, first + lines - 1);
+    }
+}
+
+/// The running function's variables, as many as fit.
+fn draw_variables(f: &mut Frame, app: &App, th: &Th, y: u16) {
+    let mut room = f.area().width as usize - 5;
+    let mut spans = Vec::new();
+    for (name, value) in &app.variables {
+        let value = value.to_string();
+        let gap = if spans.is_empty() { "" } else { "     " };
+        let need = gap.len() + text_width(name) + 1 + value.len();
+        if need > room {
             break;
         }
-        tail = next;
+        room -= need;
+        spans.push(Span::raw(gap));
+        spans.push(Span::styled(format!("{name} "), th.fg(theme::REGISTERS)));
+        spans.push(Span::styled(value, bold()));
     }
-    left.push(Span::styled(tail, th.dim()));
-    f.render_widget(Paragraph::new(Line::from(left)), area);
-
-    // clickable ✕ in the corner
-    let quit = th.sym(" ✕ ", " x ");
-    let qrect = Rect::new(area.right().saturating_sub(4), area.y, 3, 1);
-    let qstyle = if app.hover == Some(Act::Quit) {
-        th.err().add_modifier(Modifier::BOLD)
-    } else {
-        th.dim()
-    };
-    f.render_widget(Paragraph::new(Span::styled(quit, qstyle)), qrect);
-    app.hits.push(Hit {
-        rect: qrect,
-        act: Act::Quit,
-    });
+    put(f, 4, y, f.area().width - 5, Line::from(spans));
 }
 
-fn draw_status(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
-    let (text, tone) = &app.status;
-    let style = match *tone {
-        "ok" => th.accent(),
-        "err" => th.err(),
-        _ => th.dim(),
-    };
-    f.render_widget(
-        Paragraph::new(Line::from(Span::styled(format!(" {text}"), style))),
-        area,
-    );
-
-    let update_available = app
-        .update_status
-        .lock()
-        .ok()
-        .and_then(|guard| guard.clone())
-        .is_some_and(|status| status.update_available);
-    let used = text_width(&text) as u16 + 3;
-    let room = area.width.saturating_sub(used);
-    let hints = footer_hints(th, room as usize, update_available, &app.speed().label());
-    let width = hints.iter().map(|s| text_width(&s.content)).sum::<usize>() as u16;
-    if width > 0 && width < room {
-        let x0 = area.right() - width - 1;
-        // "? help" and "q quit" stay clickable.
-        let mut x = x0;
-        for (i, span) in hints.iter().enumerate() {
-            let w = text_width(&span.content) as u16;
-            let act = match span.content.as_ref() {
-                "?" => Some(Act::Help),
-                "q" => Some(Act::Quit),
-                _ => None,
-            };
-            if let Some(act) = act {
-                let label_w = hints.get(i + 1).map_or(0, |s| text_width(&s.content) as u16);
-                app.hits.push(Hit { rect: Rect::new(x, area.y, w + label_w, 1), act });
-            }
-            x += w;
-        }
-        f.render_widget(Paragraph::new(Line::from(hints)), Rect::new(x0, area.y, width, 1));
+/// The program and the view, side by side or stacked, from `top` to `end`.
+fn draw_body(f: &mut Frame, app: &mut App, th: &Th, top: u16, end: u16) {
+    let width = f.area().width;
+    let rows = end.saturating_sub(top);
+    if rows < 3 {
+        return;
+    }
+    if width >= SIDE_BY_SIDE {
+        let left = width / 2;
+        draw_source(f, app, th, Rect::new(1, top, left, rows));
+        draw_view(f, app, th, Rect::new(left + 2, top, width - left - 3, rows));
+        return;
+    }
+    let lines = app.source.lines().count() as u16;
+    let program = if rows < 6 { rows } else { (lines + 2).min(rows.div_ceil(2)).max(rows.saturating_sub(18)).max(3) };
+    draw_source(f, app, th, Rect::new(1, top, width - 2, program));
+    if program < rows {
+        draw_view(f, app, th, Rect::new(1, top + program, width - 2, rows - program));
     }
 }
 
-/// The footer's shortcut list, as long as fits in `room` columns.
-fn footer_hints(th: &Th, room: usize, update_available: bool, speed: &str) -> Vec<Span<'static>> {
-    let keys: [(&str, String); 7] = [
-        (th.sym("→", ">"), "step".into()),
-        (th.sym("←", "<"), "back".into()),
-        ("space", "run".into()),
-        ("r", "reset".into()),
-        ("?", "help".into()),
-        ("q", "quit".into()),
-        ("+/-", format!("speed {speed}")),
-    ];
-    let sep = th.sym(" · ", " | ");
-    let mut best = Vec::new();
-    // Drop optional hints from the middle until the rest fits.
-    for keep in [&[0, 1, 2, 6, 3, 4, 5][..], &[0, 1, 2, 6, 4, 5], &[0, 1, 2, 3, 4, 5], &[0, 2, 6, 4, 5], &[0, 2, 4, 5], &[0, 2, 5], &[5]] {
-        let mut spans: Vec<Span<'static>> = Vec::new();
-        if update_available {
-            spans.push(Span::styled("update: /doctor", th.warn()));
-            spans.push(Span::styled(sep, th.dim()));
-        }
-        for (n, &i) in keep.iter().enumerate() {
-            if n > 0 {
-                spans.push(Span::styled(sep, th.dim()));
-            }
-            spans.push(Span::styled(keys[i].0, Style::new().add_modifier(Modifier::BOLD)));
-            spans.push(Span::styled(format!(" {}", keys[i].1), th.dim()));
-        }
-        let w: usize = spans.iter().map(|s| text_width(&s.content)).sum();
-        if w + 1 < room {
-            best = spans;
-            break;
-        }
+/// Words that C, C++ and Rust keep for themselves.
+const KEYWORDS: &[&str] = &[
+    "auto", "bool", "break", "char", "const", "continue", "do", "else", "false", "fn", "for", "i32", "if", "in", "int", "let",
+    "long", "loop", "mut", "return", "struct", "true", "unsigned", "void", "while",
+];
+
+/// Where the code on a line ends and its comment begins.
+fn code_end(line: &str, lang: Lang) -> usize {
+    if lang == Lang::Asm {
+        return explain::code_part(line).len();
     }
-    best
+    [line.find("//"), line.find("/*")].into_iter().flatten().min().unwrap_or(line.len())
 }
 
-fn draw_prompt(f: &mut Frame, app: &App, th: &Th, area: Rect) {
-    let mut spans = vec![Span::styled("> ", th.accent().add_modifier(Modifier::BOLD))];
-    if app.command_input.is_empty() {
-        spans.push(Span::styled(
-            if app.prompt_active {
-                "Try /help or paste one RISC-V instruction"
-            } else {
-                "Press Enter for commands"
-            },
-            th.dim(),
-        ));
-    } else {
-        spans.push(Span::raw(app.command_input.clone()));
-    }
-    if app.prompt_active {
-        spans.push(Span::styled(
-            " ",
-            Style::new().add_modifier(Modifier::REVERSED),
-        ));
-    }
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+/// A line of a program in color.
+fn line_spans(line: &str, lang: Lang, th: &Th) -> Vec<Span<'static>> {
+    let (code, comment) = line.split_at(code_end(line, lang));
+    let mut spans = if lang == Lang::Asm { code_spans(code, th) } else { source_spans(code, th) };
+    spans.push(Span::styled(comment.to_string(), th.fg(theme::COMMENTS).patch(italic())));
+    spans
 }
 
-// ---------------------------------------------------------------------------
-// Source panel
-// ---------------------------------------------------------------------------
-
-fn draw_source(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
-    let block = Block::bordered()
-        .border_set(th.border_set())
-        .border_style(th.dim())
-        .title(Line::from(vec![
-            Span::styled(" source ", Style::new().add_modifier(Modifier::BOLD)),
-            Span::styled(format!("· {} ", app.file_name), th.dim()),
-        ]));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    // Map source lines to in-flight pipeline stages.
-    let mut stage_of_line: Vec<(usize, &str)> = Vec::new();
-    let mut exec_line: Option<usize> = None;
-    if let Some(snap) = &app.snap {
-        for st in &snap.stages {
-            if st.state == StageState::Normal {
-                if let Some(line) = st.line {
-                    stage_of_line.push((line, st.name));
-                    if st.name == "EX" {
-                        exec_line = Some(line);
-                    }
-                }
-            }
-        }
-    }
-
-    let src_lines: Vec<&str> = app.source.lines().collect();
-    let total = src_lines.len();
-    let h = inner.height as usize;
-    let scroll = match app.src_scroll {
-        Some(s) => (s as usize).min(total.saturating_sub(h)),
-        None => {
-            // follow the selection, else execution: keep it roughly centered
-            let center = app.src_sel.or(exec_line).unwrap_or(1);
-            center
-                .saturating_sub(h / 2 + 1)
-                .min(total.saturating_sub(h))
-        }
-    };
-
-    let gutter_w = total.to_string().len().max(2);
-    let mut lines: Vec<Line> = Vec::new();
-    for (idx, text) in src_lines.iter().enumerate().skip(scroll).take(h) {
-        let lineno = idx + 1;
-        let is_exec = exec_line == Some(lineno);
-        let marker = if app.breakpoints.contains(&lineno) {
-            Span::styled(th.sym("●", "*"), th.err().add_modifier(Modifier::BOLD))
-        } else if is_exec {
-            Span::styled(th.sym("▶", ">"), th.accent().add_modifier(Modifier::BOLD))
-        } else {
-            Span::raw(" ")
-        };
-        let num = if app.src_sel == Some(lineno) {
-            Span::styled(format!("{lineno:>gutter_w$}"), Style::new().add_modifier(Modifier::REVERSED)).patch_style(Style::new())
-        } else {
-            Span::styled(format!("{lineno:>gutter_w$}"), th.dim())
-        };
-        let num = Span::styled(format!("{} ", num.content), num.style);
-        let body_style = if is_exec {
-            Style::new().add_modifier(Modifier::BOLD)
-        } else if text.trim_start().starts_with('#') {
-            th.dim()
+/// C, C++ or Rust: bold keywords, and numbers.
+fn source_spans(code: &str, th: &Th) -> Vec<Span<'static>> {
+    let wordy = |c: char| c.is_alphanumeric() || c == '_';
+    let mut spans = Vec::new();
+    let mut rest = code;
+    while let Some(first) = rest.chars().next() {
+        let kind = wordy(first);
+        let end = rest.char_indices().find(|(_, c)| wordy(*c) != kind).map_or(rest.len(), |(i, _)| i);
+        let (word, after) = rest.split_at(end);
+        let style = if first.is_ascii_digit() {
+            th.fg(theme::NUMBERS)
+        } else if KEYWORDS.contains(&word) {
+            bold()
         } else {
             Style::new()
         };
-        let badges: Vec<&str> = stage_of_line
-            .iter()
-            .filter(|(l, _)| *l == lineno)
-            .map(|(_, s)| *s)
-            .collect();
-        let avail = (inner.width as usize)
-            .saturating_sub(gutter_w + 2)
-            .saturating_sub(if badges.is_empty() {
-                0
-            } else {
-                badges.len() * 4 + 1
-            });
-        let mut spans = vec![marker, num, Span::styled(trunc(text, avail), body_style)];
-        if !badges.is_empty() {
-            spans.push(Span::styled(
-                format!(
-                    " {}",
-                    badges
-                        .iter()
-                        .map(|b| format!("‹{b}›"))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                ),
-                th.info(),
-            ));
-        }
-        lines.push(Line::from(spans));
+        spans.push(Span::styled(word.to_string(), style));
+        rest = after;
     }
-    f.render_widget(Paragraph::new(lines), inner);
+    spans
 }
 
-// ---------------------------------------------------------------------------
-// Right pane: tab card
-// ---------------------------------------------------------------------------
-
-fn draw_right(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
-    let block = Block::bordered()
-        .border_set(th.border_set())
-        .border_style(th.dim());
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    app.rect_pipeline = area;
-
-    let [tabs_row, content] =
-        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
-
-    // Tab headers, both clickable.
-    let mut x = tabs_row.x + 1;
-    for (label, act, tab) in [
-        ("Pipeline", Act::TabPipeline, Tab::Pipeline),
-        ("Registers · Memory", Act::TabState, Tab::State),
-    ] {
-        let label = if th.unicode {
-            label.to_string()
+/// RISC-V in color: bold instruction names, registers and numbers.
+fn code_spans(code: &str, th: &Th) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut named = false;
+    let mut rest = code;
+    while let Some(first) = rest.chars().next() {
+        let wordy = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
+        let text = first == '"';
+        let end = if text {
+            rest[1..].find('"').map_or(rest.len(), |i| i + 2)
+        } else if wordy(first) || first == '-' {
+            rest.char_indices().skip(1).find(|(_, c)| !wordy(*c)).map_or(rest.len(), |(i, _)| i)
         } else {
-            label.replace('·', "+")
+            rest.char_indices().find(|(_, c)| wordy(*c) || matches!(c, '-' | '"')).map_or(rest.len(), |(i, _)| i)
         };
-        let w = text_width(&label) as u16 + 2;
-        let rect = Rect::new(x, tabs_row.y, w.min(tabs_row.right().saturating_sub(x)), 1);
-        let active = app.tab == tab;
-        let mut style = if active {
-            th.accent()
-                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        let (word, after) = rest.split_at(end);
+        let style = if text || !word.contains(wordy) {
+            Style::new()
+        } else if word.trim_start_matches('-').starts_with(|c: char| c.is_ascii_digit()) {
+            th.fg(theme::NUMBERS)
+        } else if named && explain::reg_index(word).is_some() {
+            th.fg(theme::REGISTERS)
+        } else if !named && !after.trim_start().starts_with(':') {
+            // The first word that is not a label or a directive.
+            named = true;
+            if word.starts_with('.') { Style::new() } else { bold() }
         } else {
-            th.dim()
+            Style::new()
         };
-        if app.hover == Some(act) && !active {
-            style = Style::new().add_modifier(Modifier::BOLD);
-        }
-        if app.pressed == Some(act) {
-            style = style.add_modifier(Modifier::REVERSED);
-        }
-        f.render_widget(
-            Paragraph::new(Span::styled(format!(" {label} "), style)),
-            rect,
-        );
-        app.hits.push(Hit { rect, act });
-        x += w + 2;
+        spans.push(Span::styled(word.to_string(), style));
+        rest = after;
     }
-
-    match app.tab {
-        Tab::Pipeline => draw_pipeline_tab(f, app, th, content),
-        Tab::State => draw_state_tab(f, app, th, content),
-    }
+    spans
 }
 
-// ---------------------------------------------------------------------------
-// Pipeline tab
-// ---------------------------------------------------------------------------
-
-/// The narrowest terminal the simulator draws in.
-pub const MIN_WIDTH: u16 = 60;
-/// From this width the source pane sits beside the pipeline.
-const SOURCE_PANE_MIN: u16 = 80;
-/// From this width the stages are five boxes side by side; below it, one
-/// row per stage so every instruction stays readable.
-const STAGE_BOXES_MIN: u16 = 120;
-/// From this width the stage rows also spell out the stage name.
-const STAGE_WORDS_MIN: u16 = 100;
-
-/// One stage's instruction text, shortened on whole tokens.
-fn stage_fit(th: &Th, text: &str, room: usize) -> String {
-    crate::explain::fit_instr(text, room, th.unicode)
-}
-
-fn draw_pipeline_tab(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
-    if f.area().width < STAGE_BOXES_MIN {
-        draw_pipeline_rows(f, app, th, area);
-        return;
+fn draw_source(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
+    let name = if app.lang == Lang::Asm && app.xlen == 64 { "RISC-V 64-bit" } else { app.lang.name() };
+    let typing = app.typing();
+    panel(f, th, area, if typing { SOFT } else { LINE }, Some(title(th, name)));
+    if typing {
+        let label = " editing ";
+        let w = label.len() as u16;
+        put(f, area.right() - 2 - w, area.y, w, Span::styled(label, th.fg(SOFT)));
     }
-    let [boxes_row, lanes, chips, stats_row] = Layout::vertical([
-        Constraint::Length(5),
-        Constraint::Length(3),
-        Constraint::Min(2),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-
-    let cols = Layout::horizontal([Constraint::Ratio(1, 5); 5])
-        .spacing(1)
-        .split(boxes_row);
-
-    let now = app.clock.now();
-    let snap = app.snap.as_ref();
-    let mut centers = [0u16; 5];
-
-    for i in 0..5 {
-        let rect = cols[i];
-        centers[i] = rect.x + rect.width / 2;
-        let (code, word) = STAGE_LABELS[i];
-        let stage = snap.and_then(|s| s.stages.get(i));
-        let state = stage.map(|s| &s.state).unwrap_or(&StageState::Empty);
-
-        let pulsing = app.anims.stage_pulse[i]
-            .map(|t| now.duration_since(t).as_millis() < STAGE_PULSE_MS as u128)
-            .unwrap_or(false);
-        let border_style = if pulsing {
-            th.accent().add_modifier(Modifier::BOLD)
-        } else {
-            match state {
-                StageState::Stall => th.warn(),
-                StageState::Flush => th.err(),
-                StageState::Empty => th.dim(),
-                StageState::Normal => Style::new(),
-            }
-        };
-        let block = Block::bordered()
-            .border_set(th.border_set())
-            .border_style(border_style)
-            .title(Line::from(
-                // "EX·Execute" when it fits the box, otherwise just "EX".
-                if (code.len() + 1 + word.len() + 2) as u16 <= rect.width {
-                    vec![
-                        Span::styled(code, Style::new().add_modifier(Modifier::BOLD)),
-                        Span::styled(format!("·{word}"), th.dim()),
-                    ]
-                } else {
-                    vec![Span::styled(code, Style::new().add_modifier(Modifier::BOLD))]
-                },
-            ));
-        let inner = block.inner(rect);
-        f.render_widget(block, rect);
-
-        let w = inner.width as usize;
-        let mut lines: Vec<Line> = Vec::new();
-        match state {
-            StageState::Empty => lines.push(Line::styled("—", th.dim())),
-            StageState::Stall => {
-                lines.push(Line::styled(trunc(&bubble(th), w), th.dim()));
-                lines.push(Line::styled(
-                    "stall",
-                    th.warn().add_modifier(Modifier::BOLD),
-                ));
-            }
-            StageState::Flush => {
-                let text = stage
-                    .and_then(|s| s.text.clone())
-                    .unwrap_or_else(|| "bubble".into());
-                lines.push(Line::styled(stage_fit(th, &text, w), th.err()));
-                lines.push(Line::styled(
-                    format!("{} flushed", th.sym("✗", "x")),
-                    th.err().add_modifier(Modifier::BOLD),
-                ));
-            }
-            StageState::Normal => {
-                let text = stage.and_then(|s| s.text.clone()).unwrap_or_default();
-                lines.push(Line::styled(stage_fit(th, &text, w), Style::new()));
-                if let Some(detail) = stage.and_then(|s| s.detail.clone()) {
-                    let detail = match waits_for(&detail) {
-                        Some(d) if text_width(&d) + 2 <= w => format!("! {d}"),
-                        Some(d) => format!("! wait {}", d.trim_start_matches("waits for ")),
-                        None => detail,
-                    };
-                    lines.push(Line::styled(trunc(&detail, w), th.warn()));
-                } else {
-                    lines.push(Line::from(""));
-                }
-                // The address only when it fits whole.
-                if let Some(pc) = stage.and_then(|s| s.pc).map(machine::addr).filter(|a| text_width(&a) <= w) {
-                    lines.push(Line::styled(pc, th.dim()));
-                }
-            }
-        }
-        f.render_widget(Paragraph::new(lines), inner);
-    }
-
-    draw_forward_lanes(f, app, th, lanes, centers, now);
-    draw_hazard_chips(f, app, th, chips);
-    draw_stats(f, app, th, stats_row);
-}
-
-fn bubble(th: &Th) -> String {
-    format!("{} bubble", th.sym("◌", "o"))
-}
-
-/// What a load-use stall is waiting for, from the engine's reason:
-/// "load-use hazard: waiting for x1 from 'lw ...'" -> "waits for x1".
-fn waits_for(reason: &str) -> Option<String> {
-    let reg = reason.split("waiting for ").nth(1)?.split_whitespace().next()?;
-    Some(format!("waits for {reg}"))
-}
-
-/// Compact layout (below 100 columns): one row per stage.
-///
-/// ```text
-///  IF   add x3, x2, x1
-///  ID   ◌ bubble
-///  EX   addi x2, x1, 3          ◂ x1=5 from EX/MEM
-/// ```
-fn draw_pipeline_rows(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
-    let [rows, _gap, chips, stats_row] = Layout::vertical([
-        Constraint::Length(5),
-        Constraint::Length(1),
-        Constraint::Min(2),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-    let now = app.clock.now();
-    let snap = app.snap.as_ref();
-    let width = rows.width as usize;
-    let words = f.area().width >= STAGE_WORDS_MIN;
-    let label_w = if words { 15 } else { 5 }; // " MEM Memory     " or " MEM "
-    let mut lines: Vec<Line> = Vec::new();
-    for (i, &(code, word)) in STAGE_LABELS.iter().enumerate() {
-        let stage = snap.and_then(|s| s.stages.get(i));
-        let state = stage.map(|s| s.state.clone()).unwrap_or(StageState::Empty);
-        let pulsing = app.anims.stage_pulse[i]
-            .map(|t| now.duration_since(t).as_millis() < STAGE_PULSE_MS as u128)
-            .unwrap_or(false);
-        let label_style = if pulsing {
-            th.accent().add_modifier(Modifier::BOLD)
-        } else {
-            match state {
-                StageState::Stall => th.warn().add_modifier(Modifier::BOLD),
-                StageState::Flush => th.err().add_modifier(Modifier::BOLD),
-                StageState::Empty => th.dim(),
-                StageState::Normal => Style::new().add_modifier(Modifier::BOLD),
-            }
-        };
-        let room = width.saturating_sub(label_w + 1);
-        // (text, style) and right-hand notes, most useful first. A note
-        // that explains the cycle shows while the text keeps at least 10
-        // columns; the address only when the text still reads in full.
-        let (text, style, notes): (String, Style, Vec<(String, Style)>) = match state {
-            StageState::Empty => ("—".into(), th.dim(), vec![]),
-            StageState::Stall => (bubble(th), th.dim(), vec![("stall".into(), th.warn())]),
-            StageState::Flush => {
-                let t = stage.and_then(|s| s.text.clone()).unwrap_or_else(|| "bubble".into());
-                (t, th.err(), vec![(format!("{} flushed", th.sym("✗", "x")), th.err())])
-            }
-            StageState::Normal => {
-                let t = stage.and_then(|s| s.text.clone()).unwrap_or_default();
-                let mut notes = Vec::new();
-                if let Some(fw) = (code == "EX").then(|| snap.and_then(|s| s.view.forwards.first())).flatten() {
-                    let from = if fw.from == "exmem" { "EX/MEM" } else { "MEM/WB" };
-                    let arrow = th.sym("◂", "<");
-                    let v = machine::short_value(fw.value, app.xlen);
-                    notes.push((format!("{arrow} {}={v} from {from}", fw.reg), th.accent()));
-                    notes.push((format!("{arrow} {} from {from}", fw.reg), th.accent()));
-                }
-                if let Some(w) = stage.and_then(|s| s.detail.as_deref()).and_then(waits_for) {
-                    notes.push((format!("! {w}"), th.warn()));
-                }
-                if let Some(pc) = stage.and_then(|s| s.pc) {
-                    notes.push((machine::addr(pc), th.dim()));
-                }
-                (t, Style::new(), notes)
-            }
-        };
-        let full = stage_fit(th, &text, usize::MAX);
-        let mut spans = vec![Span::styled(format!(" {code:<4}"), label_style)];
-        if words {
-            spans.push(Span::styled(format!("{word:<10}"), th.dim()));
-        }
-        // First choice: a note beside the full text; second: an explaining
-        // note beside text that keeps at least 10 columns.
-        let pick = notes
-            .iter()
-            .find(|(n, _)| stage_fit(th, &text, room.saturating_sub(text_width(&n) + 2)) == full)
-            .or_else(|| notes.iter().find(|(n, ns)| *ns != th.dim() && room.saturating_sub(text_width(&n) + 2) >= 10));
-        let mut shown = false;
-        if let Some((n, ns)) = pick {
-            let avail = room.saturating_sub(text_width(&n) + 2);
-            let fitted = stage_fit(th, &text, avail);
-            {
-                let pad = avail.saturating_sub(text_width(&fitted));
-                spans.push(Span::styled(fitted, style));
-                spans.push(Span::raw(" ".repeat(pad + 2)));
-                spans.push(Span::styled(n.clone(), *ns));
-                shown = true;
-            }
-        }
-        if !shown {
-            spans.push(Span::styled(stage_fit(th, &text, room), style));
-        }
-        lines.push(Line::from(spans));
-    }
-    f.render_widget(Paragraph::new(lines), rows);
-    draw_hazard_chips(f, app, th, chips);
-    draw_stats(f, app, th, stats_row);
-}
-
-/// The "value travels" animation: a chip carrying the forwarded value slides
-/// along a box-drawing connector from EX/MEM or MEM/WB back into EX —
-/// the terminal cousin of the browser's green SVG forwarding arc.
-fn draw_forward_lanes(
-    f: &mut Frame,
-    app: &App,
-    th: &Th,
-    area: Rect,
-    centers: [u16; 5],
-    now: Instant,
-) {
-    if area.height < 3 || app.anims.forwards.is_empty() {
-        return;
-    }
-    let buf = f.buffer_mut();
-    let dst = centers[2]; // EX
-    let arrow_row = area.y;
-
-    let mut put = |x: u16, y: u16, sym: &str, style: Style| {
-        if x >= area.x && x < area.right() && y >= area.y && y < area.bottom() {
-            buf[(x, y)].set_symbol(sym).set_style(style);
+    let area = inside(area, f.area().height >= ROOMY);
+    app.rect_source = area;
+    app.hits.push(Hit { rect: area, act: Act::Edit });
+    let lines: Vec<String> = if app.writing { app.editor.lines().to_vec() } else { app.source.lines().map(String::from).collect() };
+    let cursor = app.writing.then(|| app.editor.cursor());
+    let rows = area.height as usize;
+    let digits = lines.len().to_string().len().max(2);
+    let current = app.current_line();
+    let refused = app.refused.as_ref().and_then(|refused| refused.why.line);
+    let bad = |n: usize| refused == Some(n) || app.errors.iter().any(|(line, _)| *line == n);
+    let room = (area.width as usize).saturating_sub(digits + 6);
+    let flat = |text: &str| text.replace('\t', "    ");
+    // Only the line that runs now takes more rows than one.
+    let pieces = match (current, app.writing) {
+        (Some((line, _)), false) => lines.get(line - 1).map_or(Vec::new(), |text| pieces(&flat(text), room, WRAPPED_ROWS)),
+        _ => Vec::new(),
+    };
+    let extra = pieces.len().saturating_sub(1);
+    let last_top = (lines.len() + extra).saturating_sub(rows);
+    let error = app.errors.first().map(|(line, _)| *line);
+    let halted = app.halted();
+    let point = cursor.map(|(line, _)| line).or(refused).or(current.map(|(line, _)| line)).or(error);
+    let top = match (app.src_scroll, point) {
+        (Some(manual), _) => manual.min(last_top),
+        // Keep the current line in sight, with what comes next below it.
+        (None, Some(line)) => line.saturating_sub(1 + rows / 2).min(last_top),
+        (None, None) if halted => last_top,
+        // Nothing has started: begin with the first instruction in sight.
+        (None, None) => {
+            let begin = app.pipeline.as_ref().filter(|_| app.lang == Lang::Asm).and_then(|p| p.line_at(app.snap.as_ref()?.pc));
+            begin.map_or(0, |line| line.saturating_sub(1 + rows / 2)).min(last_top)
         }
     };
-
-    put(
-        dst,
-        arrow_row,
-        th.sym("▲", "^"),
-        th.accent().add_modifier(Modifier::BOLD),
-    );
-
-    for (lane, fwd) in app.anims.forwards.iter().take(2).enumerate() {
-        let src = if fwd.from == "exmem" {
-            centers[3]
-        } else {
-            centers[4]
+    // All rows of the current line are in sight.
+    let top = match (app.src_scroll, current) {
+        (None, Some((line, _))) => top.max((line + extra).saturating_sub(rows)).min(line - 1),
+        _ => top,
+    };
+    if app.src_scroll.is_some() {
+        app.src_scroll = Some(top);
+    }
+    // A long line slides left to keep the cursor in sight.
+    let along = cursor.map_or(0, |(line, col)| text_width(&flat(&lines[line - 1].chars().take(col).collect::<String>())));
+    let slide = (along + 1).saturating_sub(room);
+    app.source_view = (top, slide, area.x + digits as u16 + 5);
+    app.source_rows.clear();
+    for (at, text) in lines.iter().enumerate().skip(top) {
+        let n = at + 1;
+        let row = app.source_rows.len();
+        if row >= rows {
+            break;
+        }
+        let y = area.y + row as u16;
+        let here = current.filter(|(line, _)| *line == n).or(cursor.filter(|(line, _)| *line == n).map(|(line, _)| (line, false)));
+        let tones = match here {
+            _ if bad(n) => Some((theme::RED, theme::RED_ROW)),
+            Some((_, true)) => Some((theme::YELLOW, theme::YELLOW_ROW)),
+            Some(_) => Some((GREEN, ROW)),
+            None => None,
         };
-        let row = area.y + 1 + lane as u16;
-        if row >= area.bottom() || src <= dst {
+        let (mark, style) = match tones {
+            Some((tone, _)) => (th.sym("❯", ">"), th.fg(tone).add_modifier(Modifier::BOLD)),
+            None => (" ", th.fg(SOFT)),
+        };
+        let pause = if app.breakpoints.contains(&n) { th.sym("●", "*") } else { " " };
+        let text = flat(text);
+        if extra > 0 && current.is_some_and(|(line, _)| line == n) {
+            let spans = line_spans(&text, app.lang, th);
+            let (tone, back) = tones.unwrap_or((GREEN, ROW));
+            for (i, piece) in pieces.iter().enumerate().take(rows - row) {
+                let (sign, stop, number) = if i == 0 { (mark, pause, format!("{n:>digits$}  ")) } else { (" ", " ", " ".repeat(digits + 2)) };
+                let mut row = vec![Span::raw(" "), Span::styled(sign, style), Span::styled(stop, th.fg(theme::RED)), Span::styled(number, style)];
+                row.push(Span::raw(" ".repeat(piece.indent)));
+                row.extend(part_of(&spans, piece.from, piece.to));
+                if piece.cut {
+                    row.push(Span::raw(th.sym("…", "~")));
+                }
+                let y = y + i as u16;
+                put(f, area.x, y, area.width, Line::from(row));
+                fill(f, area.x, y, area.width, th.bg(back));
+                if i > 0 && !th.color {
+                    put(f, area.x + 1, y, 1, Span::styled(th.sym("│", "|"), th.fg(tone)));
+                }
+                app.source_rows.push((n, piece.from, piece.indent));
+            }
             continue;
         }
-        put(src, arrow_row, th.sym("│", "|"), th.accent());
-        put(dst, row, th.sym("╰", "\\"), th.accent());
-        put(src, row, th.sym("╯", "/"), th.accent());
-        for x in (dst + 1)..src {
-            put(x, row, th.sym("─", "-"), th.accent());
-        }
-
-        let elapsed = now.duration_since(fwd.started).as_millis() as u64;
-        let label_style = th.accent().add_modifier(Modifier::BOLD);
-        if elapsed < FWD_TRAVEL_MS {
-            // chip slides right → left along the lane
-            let p = elapsed as f32 / FWD_TRAVEL_MS as f32;
-            let chip = format!("[{}={}]", fwd.reg, machine::signed(fwd.value, app.xlen));
-            let span = src as f32 - dst as f32;
-            let cx = src as f32 - p * span;
-            let start = (cx as i32 - text_width(&chip) as i32 / 2).max(dst as i32 + 1) as u16;
-            for (k, ch) in chip.chars().enumerate() {
-                put(start + k as u16, row, &ch.to_string(), label_style);
-            }
-        } else {
-            // settled: static label centered on the lane
-            let from = if fwd.from == "exmem" {
-                "EX/MEM"
-            } else {
-                "MEM/WB"
-            };
-            let label = format!(" {} ({from}) ", fwd.reg);
-            let mid = (dst + src) / 2;
-            let start = mid.saturating_sub(text_width(&label) as u16 / 2);
-            for (k, ch) in label.chars().enumerate() {
-                put(start + k as u16, row, &ch.to_string(), th.accent());
-            }
-        }
-    }
-}
-
-fn draw_hazard_chips(f: &mut Frame, app: &App, th: &Th, area: Rect) {
-    let Some(snap) = &app.snap else { return };
-    let mut lines: Vec<Line> = Vec::new();
-
-    // The one-line "why" for this cycle, shared with riscvsim demo.
-    let (kind, why) = crate::explain::cycle(snap);
-    let (mark, style) = match kind {
-        crate::explain::Kind::Stall => (th.sym("!", "!"), th.warn()),
-        crate::explain::Kind::Flush | crate::explain::Kind::Error => (th.sym("✗", "x"), th.err()),
-        crate::explain::Kind::Done => (th.sym("✓", "+"), th.ok()),
-        _ => (th.sym("›", ">"), th.info()),
-    };
-    // At most two lines, ending on a whole word.
-    let room = (area.width as usize).saturating_sub(2).max(20);
-    for (i, part) in crate::term::wrap_at_most(&why, room, 2, th.unicode).into_iter().enumerate() {
-        let lead = if i == 0 { format!("{mark} ") } else { "  ".to_string() };
-        lines.push(Line::from(vec![Span::styled(lead, style.add_modifier(Modifier::BOLD)), Span::raw(part)]));
-    }
-
-    for fwd in &snap.view.forwards {
-        let from = if fwd.from == "exmem" {
-            "EX/MEM"
-        } else {
-            "MEM/WB"
-        };
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("forward {}: ", fwd.reg),
-                th.accent().add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("{from} {} EX ({})", th.sym("→", "->"), fwd.operand),
-                th.accent(),
-            ),
-        ]));
-    }
-    if let Some(stall) = &snap.view.stall {
-        lines.push(Line::styled(format!("stall: {stall}"), th.warn()));
-    }
-    for fl in &snap.view.flushed {
-        lines.push(Line::styled(
-            format!("{} flushed ({}): {}", th.sym("✗", "x"), fl.stage, fl.text),
-            th.err(),
-        ));
-    }
-    if let Some(pred) = &snap.view.predictor {
-        let guess = if pred.predicted_taken {
-            "taken"
-        } else {
-            "not-taken"
-        };
-        let meter: String = (0..4)
-            .map(|i| {
-                if (i as u8) < pred.counter {
-                    th.sym("▮", "#")
-                } else {
-                    th.sym("▯", ".")
-                }
-            })
-            .collect();
-        match pred.actual_taken {
-            None => lines.push(Line::from(vec![
-                Span::styled(format!("predictor: {guess} ({}) ", pred.text), th.info()),
-                Span::styled(meter, th.info()),
-            ])),
-            Some(actual) => {
-                let hit = pred.mispredicted != Some(true);
-                let style = if hit { th.accent() } else { th.err() };
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        format!(
-                            "predicted {guess}, was {} ({}) ",
-                            if actual { "taken" } else { "not-taken" },
-                            if hit {
-                                format!("{} correct", th.sym("✓", "ok:"))
-                            } else {
-                                format!("{} mispredicted", th.sym("✗", "x"))
-                            }
-                        ),
-                        style.add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(meter, style),
-                ]));
-            }
-        }
-    }
-    if lines.is_empty() && snap.cycle == 0 && !snap.halted {
-        lines.push(Line::styled(
-            "press Step: instructions enter at IF (fetch) and move one stage right each cycle",
-            th.dim(),
-        ));
-    }
-    let h = area.height as usize;
-    if lines.len() > h {
-        lines.truncate(h);
-    }
-    f.render_widget(Paragraph::new(lines), area);
-}
-
-fn draw_stats(f: &mut Frame, app: &App, th: &Th, area: Rect) {
-    let Some(snap) = &app.snap else { return };
-    let s = &snap.stats;
-    let cpi = if s.instructions > 0 {
-        format!("{:.2}", s.cycles as f64 / s.instructions as f64)
-    } else {
-        "-".into()
-    };
-    let sep = th.sym(" · ", " | ");
-    let parts = [
-        format!("cycles {}", s.cycles),
-        format!("instr {}", s.instructions),
-        format!("CPI {cpi}"),
-        format!("stalls {}", s.stalls),
-        format!("flushed {}", s.flushes),
-        format!("mispredict {}", s.mispredictions),
-    ];
-    // Whole items only: drop from the right until the row fits.
-    let mut keep = parts.len();
-    while keep > 1 && text_width(&parts[..keep].join(sep)) > area.width as usize {
-        keep -= 1;
-    }
-    f.render_widget(
-        Paragraph::new(Line::styled(parts[..keep].join(sep), th.dim())),
-        area,
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Registers + memory tab
-// ---------------------------------------------------------------------------
-
-/// How the RV64 register grid fits a width: (columns, value width).
-/// A cell is `name value` plus a two-space gap.
-fn wide_reg_grid(inner_width: usize, values: &[String]) -> (usize, usize) {
-    let vw = values.iter().map(|v| text_width(&v)).max().unwrap_or(1);
-    let cell = 5 + vw + 2;
-    (((inner_width + 2) / cell).clamp(1, 4), vw)
-}
-
-fn draw_state_tab(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
-    let regs: Vec<u64> = app
-        .snap
-        .as_ref()
-        .map(|s| s.registers.clone())
-        .unwrap_or_else(|| vec![0; 32]);
-    let xlen = app.xlen;
-    let reg_text = |v: u64| -> String {
-        if app.reg_hex {
-            crate::run::hex(v, xlen)
-        } else {
-            machine::signed(v, xlen).to_string()
-        }
-    };
-    let wide_values: Vec<String> = regs.iter().map(|&v| reg_text(v)).collect();
-    // RV32: the classic 4 x 8 grid. RV64: as many columns as fit, and as
-    // many rows as needed, leaving the memory view at least 4 rows.
-    let (wide_cols, wide_vw) = wide_reg_grid(area.width.saturating_sub(2) as usize, &wide_values);
-    // When all 32 do not fit, RV64 shows the non-zero registers (and any
-    // just written) and says so in the title; they get priority over the
-    // memory view's height.
-    let nonzero: Vec<usize> = (0..32)
-        .filter(|&i| regs[i] != 0 || app.anims.reg_flash.iter().any(|(r, _)| *r as usize == i))
-        .collect();
-    let all_rows = 32usize.div_ceil(wide_cols) as u16;
-    let wide_fits = xlen == 64 && all_rows + 2 <= area.height.saturating_sub(4);
-    let regs_height = if xlen != 64 {
-        10
-    } else if wide_fits {
-        all_rows + 2
-    } else {
-        let need = nonzero.len().div_ceil(wide_cols).max(1) as u16 + 2;
-        need.max(area.height.saturating_sub(4)).min(area.height.saturating_sub(3)).max(3)
-    };
-    let [regs_area, mem_area] =
-        Layout::vertical([Constraint::Length(regs_height), Constraint::Min(if xlen == 64 { 3 } else { 4 })]).areas(area);
-
-    // -- registers ------------------------------------------------------
-    let fmt_label = if app.reg_hex { "[hex]" } else { "[dec]" };
-    let fmt_style = if app.pressed == Some(Act::RegFmt) {
-        th.accent().add_modifier(Modifier::REVERSED)
-    } else if app.hover == Some(Act::RegFmt) {
-        th.accent().add_modifier(Modifier::BOLD)
-    } else {
-        th.dim()
-    };
-    let block = Block::bordered()
-        .border_set(th.border_set())
-        .border_style(th.dim())
-        .title(Line::from(vec![
-            Span::styled(" registers ", Style::new().add_modifier(Modifier::BOLD)),
-            Span::styled(fmt_label, fmt_style),
+        app.source_rows.push((n, slide, 0));
+        let shown = if app.writing { text.chars().skip(slide).collect() } else { fit(&text, room, th.unicode) };
+        let mut spans = vec![
             Span::raw(" "),
-            Span::styled(if xlen == 64 && !wide_fits { "· non-zero " } else { "" }, th.dim()),
-        ]));
-    let inner = block.inner(regs_area);
-    f.render_widget(block, regs_area);
-    // the [hex]/[dec] toggle in the title is clickable
-    app.hits.push(Hit {
-        rect: Rect::new(regs_area.x + 12, regs_area.y, 5, 1),
-        act: Act::RegFmt,
-    });
-
-    let now = app.clock.now();
-    let flash_style = |reg: u8| -> Option<Style> {
-        app.anims
-            .reg_flash
-            .iter()
-            .find(|(r, _)| *r == reg)
-            .and_then(|(_, t)| {
-                let ms = now.duration_since(*t).as_millis() as u64;
-                if ms < REG_FLASH_MS / 2 {
-                    Some(
-                        th.accent()
-                            .add_modifier(Modifier::BOLD | Modifier::REVERSED),
-                    )
-                } else if ms < REG_FLASH_MS {
-                    Some(th.accent().add_modifier(Modifier::BOLD))
-                } else {
-                    None
-                }
-            })
-    };
-    let cell_w = (inner.width as usize / 4).max(16);
-    let mut lines: Vec<Line> = Vec::new();
-    if xlen == 64 {
-        let shown: Vec<usize> = if wide_fits { (0..32).collect() } else { nonzero.clone() };
-        let rows_avail = inner.height as usize;
-        let mut shown_rows = shown.len().div_ceil(wide_cols);
-        // Too many even so: keep the last row for a "+N more" note.
-        let more = if shown_rows > rows_avail {
-            shown_rows = rows_avail.saturating_sub(1);
-            shown.len() - shown_rows * wide_cols
-        } else {
-            0
-        };
-        for row in 0..shown_rows {
-            let mut spans: Vec<Span> = Vec::new();
-            for col in 0..wide_cols {
-                let Some(&i) = shown.get(row * wide_cols + col) else { break };
-                let text = &wide_values[i];
-                let vstyle = flash_style(i as u8).unwrap_or_default();
-                spans.push(Span::styled(format!("{:>4} ", format!("x{i}")), th.dim()));
-                spans.push(Span::styled(format!("{text:>wide_vw$}"), vstyle));
-                spans.push(Span::raw("  "));
-            }
-            lines.push(Line::from(spans));
+            Span::styled(mark, style),
+            Span::styled(pause, th.fg(theme::RED)),
+            Span::styled(format!("{n:>digits$}  "), style),
+        ];
+        spans.extend(line_spans(&shown, app.lang, th));
+        put(f, area.x, y, area.width, Line::from(spans));
+        if let Some((_, back)) = tones {
+            fill(f, area.x, y, area.width, th.bg(back));
         }
-        if shown.is_empty() {
-            lines.push(Line::styled("every register is 0", th.dim()));
-        } else if more > 0 {
-            lines.push(Line::styled(trunc(&format!("+{more} more; a taller window shows them"), inner.width as usize), th.dim()));
+        if typing && cursor.is_some_and(|(line, _)| line == n) {
+            let x = app.source_view.2 + (along - slide) as u16;
+            fill(f, x, y, 1, Style::new().add_modifier(Modifier::REVERSED));
         }
-        f.render_widget(Paragraph::new(lines), inner);
-        draw_memory(f, app, th, mem_area);
-        return;
     }
-    for row in 0..8 {
-        let mut spans: Vec<Span> = Vec::new();
-        for col in 0..4 {
-            let i = row * 4 + col;
-            let text = wide_values[i].clone();
-            let vstyle = flash_style(i as u8).unwrap_or_default();
-            spans.push(Span::styled(format!("{:>4} ", format!("x{i}")), th.dim()));
-            let pad = cell_w.saturating_sub(5 + text_width(&text));
-            spans.push(Span::styled(text, vstyle));
-            spans.push(Span::raw(" ".repeat(pad)));
-        }
-        lines.push(Line::from(spans));
-    }
-    f.render_widget(Paragraph::new(lines), inner);
-    draw_memory(f, app, th, mem_area);
 }
 
-fn draw_memory(f: &mut Frame, app: &mut App, th: &Th, mem_area: Rect) {
-    let block = Block::bordered()
-        .border_set(th.border_set())
-        .border_style(th.dim())
-        .title(Line::from(vec![Span::styled(
-            format!(" memory · {} ", machine::addr(app.mem_addr)),
-            Style::new().add_modifier(Modifier::BOLD),
-        )]));
-    let inner = block.inner(mem_area);
-    f.render_widget(block, mem_area);
+/// The most rows the current line takes.
+const WRAPPED_ROWS: usize = 3;
 
-    // nav buttons on the first inner row
-    let mut x = inner.x;
-    for (label, act) in [
-        (" data ", Act::MemData),
-        (" stack ", Act::MemStack),
-        (th.sym(" ◀ ", " < "), Act::MemPrev),
-        (th.sym(" ▶ ", " > "), Act::MemNext),
-    ] {
-        let w = text_width(&label) as u16;
-        let rect = Rect::new(x, inner.y, w.min(inner.right().saturating_sub(x)), 1);
-        let style = if app.pressed == Some(act) {
-            Style::new().add_modifier(Modifier::REVERSED)
-        } else if app.hover == Some(act) {
-            th.accent().add_modifier(Modifier::BOLD)
-        } else {
-            th.info()
+/// One row of a line that is too long for its panel: the letters `from` up
+/// to `to`, after `indent` empty columns. `cut` when the line goes on.
+struct Piece {
+    from: usize,
+    to: usize,
+    indent: usize,
+    cut: bool,
+}
+
+/// `text` in rows of at most `room` columns, broken between words where
+/// that is possible. The rows after the first start below the text.
+fn pieces(text: &str, room: usize, most: usize) -> Vec<Piece> {
+    let letters: Vec<char> = text.trim_end().chars().collect();
+    let lead = letters.iter().take_while(|c| **c == ' ').count();
+    let mut out: Vec<Piece> = Vec::new();
+    let mut from = 0;
+    while from < letters.len() || out.is_empty() {
+        let indent = if out.is_empty() { 0 } else { (lead + 2).min(room / 3) };
+        let last = out.len() + 1 == most;
+        let mut to = from;
+        let mut used = indent;
+        while to < letters.len() && used + char_width(letters[to]) <= room {
+            used += char_width(letters[to]);
+            to += 1;
+        }
+        let cut = last && to < letters.len();
+        if cut {
+            to = to.saturating_sub(1).max(from);
+        } else if to < letters.len() && letters[to] != ' ' {
+            let begin = from + if out.is_empty() { lead } else { 0 };
+            if let Some(space) = (begin + 1..to).rev().find(|at| letters[*at] == ' ') {
+                to = space;
+            }
+        }
+        // A panel too narrow for one letter still moves on.
+        let to = to.max((from + 1).min(letters.len()));
+        out.push(Piece { from, to, indent, cut });
+        from = to;
+        while from < letters.len() && letters[from] == ' ' {
+            from += 1;
+        }
+        if last {
+            break;
+        }
+    }
+    out
+}
+
+/// The letters `from` up to `to` of a line that has its colors already.
+fn part_of(spans: &[Span<'static>], from: usize, to: usize) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for span in spans {
+        let length = span.content.chars().count();
+        let (a, b) = (from.max(at), to.min(at + length));
+        if a < b {
+            let text: String = span.content.chars().skip(a - at).take(b - a).collect();
+            out.push(Span::styled(text, span.style));
+        }
+        at += length;
+    }
+    out
+}
+
+/// The view beside the program: its tabs in the border, then registers,
+/// memory or the log.
+fn draw_view(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
+    panel(f, th, area, LINE, None);
+    let mut x = area.x + 2;
+    // The open view comes first. Tab goes through them in a fixed order.
+    let mut tabs = app.views();
+    tabs.sort_by_key(|view| *view != app.view);
+    for view in tabs {
+        let label = match view {
+            View::Code(lang) => format!(" {} ", lang.name()),
+            View::Registers => " Registers ".into(),
+            View::Memory => " Memory ".into(),
+            View::Output => " Output ".into(),
+            View::Log => " Log ".into(),
         };
-        f.render_widget(Paragraph::new(Span::styled(label, style)), rect);
-        app.hits.push(Hit { rect, act });
+        if x + text_width(&label) as u16 + 2 > area.right() {
+            break;
+        }
+        let w = text_width(&label) as u16;
+        let mut style = if app.view == view { th.tab() } else { th.fg(SOFT) };
+        if app.view != view && app.hover == Some(Act::Show(view)) {
+            style = style.add_modifier(Modifier::UNDERLINED);
+        }
+        put(f, x, area.y, w, Span::styled(label, style));
+        app.hits.push(Hit { rect: Rect::new(x, area.y, w, 1), act: Act::Show(view) });
         x += w + 1;
     }
-
-    let rows = (inner.height.saturating_sub(1)) as usize;
-    let mut lines: Vec<Line> = Vec::new();
-    if let Some(p) = &app.pipeline {
-        let bytes = p.read_memory(app.mem_addr, rows * 16);
-        for r in 0..rows {
-            let addr = app.mem_addr.wrapping_add((r * 16) as u64);
-            let mut words: Vec<String> = Vec::new();
-            for wi in 0..4 {
-                let o = r * 16 + wi * 4;
-                let w = u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
-                words.push(format!("{w:08x}"));
-            }
-            lines.push(Line::from(vec![
-                Span::styled(format!("{}  ", machine::addr(addr)), th.dim()),
-                Span::raw(words.join("  ")),
-            ]));
+    let body = inside(area, f.area().height >= ROOMY);
+    app.rect_view = body;
+    match app.view {
+        _ if app.writing && app.views().is_empty() => {
+            put(f, body.x + 2, body.y, body.width - 3, "Nothing to show yet.");
         }
-    } else {
-        lines.push(Line::styled("assemble to inspect memory", th.dim()));
+        View::Registers => draw_registers(f, app, th, body),
+        View::Memory => draw_memory(f, app, th, body),
+        View::Output => draw_output(f, app, th, body),
+        View::Log => draw_log(f, app, th, body),
+        View::Code(Lang::Asm) => draw_running(f, app, th, body),
+        View::Code(lang) => draw_translation(f, app, th, lang, body),
     }
-    let body = Rect::new(
-        inner.x,
-        inner.y + 1,
-        inner.width,
-        inner.height.saturating_sub(1),
-    );
-    f.render_widget(Paragraph::new(lines), body);
 }
 
-// ---------------------------------------------------------------------------
-// Terminal panel
-// ---------------------------------------------------------------------------
-
-fn draw_terminal(f: &mut Frame, app: &App, th: &Th, area: Rect) {
-    let block = Block::bordered()
-        .border_set(th.border_set())
-        .border_style(th.dim())
-        .title(Span::styled(
-            " terminal ",
-            Style::new().add_modifier(Modifier::BOLD),
-        ));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    let h = inner.height as usize;
-    let visible = app.log.iter().rev().take(h).rev();
-    let mut lines: Vec<Line> = Vec::new();
-    for entry in visible {
-        let text = entry.text.clone();
-        lines.push(match entry.kind {
-            "cmd" => Line::from(vec![Span::styled("> ", th.accent()), Span::raw(text)]),
-            "status" => Line::styled(text, th.info()),
-            "success" => Line::styled(text, th.accent()),
-            "error" => Line::styled(text, th.err()),
-            _ => format_instr_log(&text, th),
-        });
+/// Rows of code in `area`, with the marked one near the middle.
+fn draw_code(f: &mut Frame, app: &mut App, th: &Th, area: Rect, rows: &[(Vec<Span<'static>>, bool)], waiting: bool) {
+    let height = area.height as usize;
+    let last_top = rows.len().saturating_sub(height);
+    let marked = rows.iter().position(|(_, marked)| *marked);
+    let top = app.code_scroll.unwrap_or_else(|| marked.map_or(0, |at| at.saturating_sub(height / 2))).min(last_top);
+    if app.code_scroll.is_some() {
+        app.code_scroll = Some(top);
     }
-    f.render_widget(Paragraph::new(lines), inner);
-}
-
-/// "add x5, x3, x4  x5: 0 -> 7" — dim the old value, bold the new one
-/// (same treatment as `riscvsim run`'s streaming output).
-fn format_instr_log(text: &str, th: &Th) -> Line<'static> {
-    if let Some(pos) = text.rfind("  ") {
-        let (instr, delta) = text.split_at(pos);
-        let delta = delta.trim_start();
-        if let Some((label, change)) = delta.split_once(": ") {
-            if let Some((old, new)) = change.split_once(" -> ") {
-                return Line::from(vec![
-                    Span::raw(format!("{instr}  {label}: ")),
-                    Span::styled(format!("{old} -> "), th.dim()),
-                    Span::styled(new.to_string(), Style::new().add_modifier(Modifier::BOLD)),
-                ]);
-            }
+    let (tone, back) = if waiting { (theme::YELLOW, theme::YELLOW_ROW) } else { (GREEN, ROW) };
+    for (i, (spans, marked)) in rows.iter().skip(top).take(height).enumerate() {
+        let y = area.y + i as u16;
+        let mark = if *marked { th.sym("❯ ", "> ") } else { "  " };
+        let mut line = vec![Span::raw(" "), Span::styled(mark, th.fg(tone).add_modifier(Modifier::BOLD))];
+        line.extend(spans.iter().cloned());
+        put(f, area.x, y, area.width - 1, Line::from(line));
+        if *marked {
+            fill(f, area.x, y, area.width, th.bg(back));
         }
-        return Line::from(vec![
-            Span::raw(instr.to_string()),
-            Span::styled(format!("  {delta}"), th.dim()),
-        ]);
     }
-    Line::from(text.to_string())
 }
 
-// ---------------------------------------------------------------------------
-// Controls
-// ---------------------------------------------------------------------------
-
-fn button_style(app: &App, th: &Th, act: Act, enabled: bool, primary: bool) -> Style {
-    if !enabled {
-        return th.dim();
+/// The RISC-V that runs for a compiled program: its instructions, with the
+/// variable each load and store is about.
+fn draw_running(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
+    if !app.assembled() && !app.writing {
+        put(f, area.x + 2, area.y, area.width - 3, "Nothing to show yet.");
+        return;
     }
-    let mut style = if primary {
-        th.accent().add_modifier(Modifier::BOLD)
-    } else {
-        Style::new().add_modifier(Modifier::BOLD)
+    let current = app.current_asm();
+    let refused = app.refused.as_ref().and_then(|refused| refused.why.line);
+    let scrolled = app.code_scroll;
+    let room = area.width as usize - 4;
+    let mut rows = Vec::new();
+    for (i, line) in app.built.asm.lines().enumerate() {
+        let code = explain::code_part(line).trim();
+        if code.is_empty() || code.ends_with(':') || code.starts_with('.') || code.contains(": .") {
+            continue;
+        }
+        // While writing, only what the cursor's line became.
+        if app.shown_part().is_some() && app.built.lines.get(i) != Some(&Some(app.shown_line)) {
+            continue;
+        }
+        let (op, rest) = code.split_once(char::is_whitespace).unwrap_or((code, ""));
+        let mut text = format!("{op:<6}{}", rest.trim()).trim_end().to_string();
+        if let Some((_, name)) = line.split_once('#') {
+            text = format!("{text}   # {}", name.trim());
+        }
+        // A refusal is about one line, so show what that line became.
+        if refused.is_some() && app.code_scroll == scrolled && app.built.lines.get(i) == Some(&refused) {
+            app.code_scroll = Some(rows.len());
+        }
+        let here = current.is_some_and(|(at, _)| at == i + 1);
+        rows.push((line_spans(&fit(&text, room, th.unicode), Lang::Asm, th), here));
+    }
+    if rows.is_empty() && app.writing {
+        rows.push((vec![Span::styled("No instructions for this line.", th.fg(SOFT))], false));
+    }
+    let rows = soften(rows, app.behind(), th);
+    draw_code(f, app, th, area, &rows, current.is_some_and(|(_, waiting)| waiting));
+    app.code_scroll = if refused.is_some() { scrolled } else { app.code_scroll };
+}
+
+/// The last good translation goes soft while the program has an error.
+fn soften(rows: Vec<(Vec<Span<'static>>, bool)>, soft: bool, th: &Th) -> Vec<(Vec<Span<'static>>, bool)> {
+    if !soft {
+        return rows;
+    }
+    let plain = |spans: Vec<Span<'static>>| spans.into_iter().map(|span| Span::styled(span.content, th.fg(SOFT))).collect();
+    rows.into_iter().map(|(spans, marked)| (plain(spans), marked)).collect()
+}
+
+/// The program in another language, or why it has none.
+fn draw_translation(f: &mut Frame, app: &mut App, th: &Th, lang: Lang, area: Rect) {
+    let room = area.width as usize - 4;
+    let rows: Vec<(Vec<Span<'static>>, bool)> = match app.translation(lang) {
+        None => vec![(vec![Span::raw("Nothing to show yet.")], false)],
+        Some(Ok(done)) => done.text.lines().map(|line| (line_spans(&fit(&line.replace('\t', "    "), room, th.unicode), lang, th), false)).collect(),
+        Some(Err(why)) => wrap(&format!("This program can't become {} yet. {}", lang.name(), why.text), room)
+            .into_iter()
+            .map(|line| (vec![Span::raw(line)], false))
+            .collect(),
     };
+    let rows = soften(rows, app.behind(), th);
+    draw_code(f, app, th, area, &rows, false);
+}
+
+/// The program's own registers first; paging down shows the rest.
+fn draw_registers(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
+    let room = area.width - 3;
+    let Some(snap) = &app.snap else {
+        put(f, area.x + 2, area.y, room, "Nothing to show yet.");
+        return;
+    };
+    let rows = area.height as usize;
+    let written = |r: u8| snap.view.reg_writes.iter().find(|w| w.reg == r);
+    let compiled = app.lang.compiled();
+    // A compiler's own bookkeeping, ra and sp, comes after the values.
+    let (mut mine, rest): (Vec<u8>, Vec<u8>) = (1..32).partition(|r| app.names.mentions(*r) && !(compiled && *r < 3));
+    if compiled {
+        mine.sort_by_key(|r| (!(10..18).contains(r), *r));
+    }
+    let own = mine.len();
+    let order: Vec<u8> = mine.into_iter().chain(rest).chain([0]).collect();
+    app.register_last_row = order.len().saturating_sub(rows);
+    // Keep a register that just changed in sight.
+    if let Some(at) = app.follow_register.and_then(|r| order.iter().position(|o| *o == r)) {
+        if at < app.register_row {
+            app.register_row = at;
+        } else if at >= app.register_row + rows {
+            app.register_row = at + 1 - rows;
+        }
+    }
+    app.register_row = app.register_row.min(app.register_last_row);
+    let top = app.register_row;
+    // At rest, only what the program uses.
+    let shown = if top == 0 && own < rows && own > 0 { own } else { rows };
+    let show = |v: u64| {
+        let signed = machine::signed(v, app.xlen);
+        if app.reg_hex {
+            crate::run::hex(v, app.xlen)
+        } else if compiled && signed.unsigned_abs() < 1_000_000 {
+            signed.to_string()
+        } else {
+            snap.value(v)
+        }
+    };
+    let answer = app.answer.filter(|_| snap.halted);
+    for (row, reg) in order.iter().skip(top).take(shown).enumerate() {
+        let y = area.y + row as u16;
+        let now = snap.registers.get(*reg as usize).copied().unwrap_or(0);
+        let mut spans = vec![Span::styled(format!("{:<6}", app.names.name(*reg)), th.fg(theme::REGISTERS))];
+        // The answer is what the whole program changed, from 0 at the start.
+        let change = match written(*reg) {
+            _ if answer == Some(*reg) => Some((0, now)),
+            write => write.map(|w| (w.before, w.after)),
+        };
+        match change {
+            Some((before, after)) => {
+                let new = Span::styled(show(after), th.fg(GREEN).add_modifier(Modifier::BOLD));
+                let old = format!("{} ", show(before));
+                let mut used = 6 + text_width(&new.content) + if before != after { 2 } else { 0 };
+                if before != after && used + old.len() < room as usize {
+                    used += old.len();
+                    spans.push(Span::raw(old));
+                }
+                if before != after {
+                    spans.push(Span::raw(format!("{} ", th.sym("→", "->"))));
+                }
+                spans.push(new);
+                let note = "   the answer";
+                if answer == Some(*reg) && used + note.len() <= room as usize {
+                    spans.push(Span::styled(note, th.fg(SOFT)));
+                }
+                put(f, area.x + 2, y, room, Line::from(spans));
+                fill(f, area.x, y, area.width, th.bg(ROW));
+            }
+            None => {
+                spans.push(Span::raw(show(now)));
+                put(f, area.x + 2, y, room, Line::from(spans));
+            }
+        }
+    }
+}
+
+/// One word per row, in the same number style as the registers.
+fn draw_memory(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
+    let room = area.width - 3;
+    let Some(p) = &app.pipeline else {
+        put(f, area.x + 2, area.y, room, "Nothing to show yet.");
+        return;
+    };
+    let rows = area.height as usize;
+    let bytes = p.read_memory(app.mem_addr, rows * 4);
+    for (row, word) in bytes.chunks_exact(4).enumerate() {
+        let value = u64::from(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
+        let shown = if app.reg_hex { crate::run::hex(value, 32) } else { machine::short_value(value, 32) };
+        let addr = machine::addr(app.mem_addr.wrapping_add(row as u64 * 4));
+        let line = Line::from(vec![Span::styled(addr, th.fg(SOFT)), Span::raw(format!("  {shown}"))]);
+        put(f, area.x + 2, area.y + row as u16, room, line);
+    }
+}
+
+fn draw_log(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
+    let room = area.width as usize - 3;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for entry in &app.log {
+        let (first, style) = match entry.kind {
+            "cmd" => (th.sym("❯ ", "> "), th.strong()),
+            "success" => (th.sym("✓ ", "ok "), Style::new()),
+            "error" => ("", th.fg(theme::RED)),
+            _ => ("", Style::new()),
+        };
+        let text = if entry.kind == "instr" { finished(&entry.text, app, th) } else { entry.text.clone() };
+        let whole = format!("{first}{text}");
+        for line in if text_width(&whole) <= room { vec![whole] } else { wrap(&whole, room) } {
+            lines.push(Line::from(Span::styled(fit(&line, room, th.unicode), style)));
+        }
+    }
+    let rows = area.height as usize;
+    app.log_scroll = app.log_scroll.min(lines.len().saturating_sub(rows));
+    let end = lines.len() - app.log_scroll;
+    for (row, line) in lines.drain(end.saturating_sub(rows)..end).enumerate() {
+        put(f, area.x + 2, area.y + row as u16, room as u16, line);
+    }
+}
+
+/// The engine's "add t2, t1, t0  x7: 0 -> 13", with the program's names.
+fn finished(text: &str, app: &App, th: &Th) -> String {
+    let Some((instr, change)) = text.rsplit_once("  ") else { return text.to_string() };
+    let Some((reg, values)) = change.split_once(": ") else { return text.to_string() };
+    let reg = explain::reg_index(reg).map_or_else(|| reg.to_string(), |r| app.names.name(r));
+    format!("{instr}  {reg}: {}", values.replace("->", th.sym("→", "->")))
+}
+
+/// How many printed lines the result shows.
+const PRINTED_ROWS: usize = 3;
+
+/// What the program printed. The rows this step printed on are filled.
+fn draw_output(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
+    let text = app.snap.as_ref().map(|s| s.printed.clone()).unwrap_or_default();
+    if text.is_empty() {
+        put(f, area.x + 2, area.y, area.width - 3, Span::styled("Nothing is printed yet.", th.fg(SOFT)));
+        return;
+    }
+    let room = area.width as usize - 3;
+    let fresh = app.fresh.map_or(usize::MAX, |(from, _)| from);
+    let mut rows: Vec<(String, bool)> = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        at += line.len();
+        let shown = explain::printed_lines(line).pop().unwrap_or_default();
+        let letters: Vec<char> = shown.chars().collect();
+        let mut row = String::new();
+        for c in letters {
+            if text_width(&row) + text_width(c.encode_utf8(&mut [0; 4])) > room {
+                rows.push((std::mem::take(&mut row), at > fresh));
+            }
+            row.push(c);
+        }
+        rows.push((row, at > fresh));
+    }
+    let height = area.height as usize;
+    let last_top = rows.len().saturating_sub(height);
+    // The end is the newest part. Scrolling starts from there.
+    let top = app.code_scroll.map_or(last_top, |top| top.min(last_top));
+    if app.code_scroll.is_some() {
+        app.code_scroll = Some(top);
+    }
+    for (i, (row, new)) in rows.into_iter().skip(top).take(height).enumerate() {
+        let y = area.y + i as u16;
+        put(f, area.x + 2, y, room as u16, row);
+        if new {
+            fill(f, area.x, y, area.width, th.bg(ROW));
+        }
+    }
+}
+
+/// The rows the program and its view keep when a result needs room.
+const SMALLEST_BODY: u16 = 6;
+
+/// How the program ended, and what to do next, with at most `shown` of the
+/// lines it printed.
+fn result_lines(app: &mut App, th: &Th, room: usize, sentence: &str, shown: usize) -> Vec<Line<'static>> {
+    let green = th.fg(GREEN).add_modifier(Modifier::BOLD);
+    // "t2 is 13. 3 instructions ran in 7 cycles, with no waiting."
+    let (answer, counts) = sentence.split_once(". ").unwrap_or((sentence, ""));
+    let answer = format!("{}.", answer.trim_end_matches('.'));
+    let mut lines = Vec::new();
+    let printed = app.snap.as_ref().map(|s| explain::printed_lines(&s.printed)).unwrap_or_default();
+    if !printed.is_empty() {
+        lines.push(Line::from(Span::styled("It printed:", green)));
+        let more = printed.len().saturating_sub(shown);
+        for line in printed.iter().take(shown) {
+            lines.push(Line::from(format!("  {}", fit(line, room - 2, th.unicode))));
+        }
+        if more > 0 {
+            let and = if shown > 0 { "and " } else { "" };
+            let other = if shown > 0 { "more " } else { "" };
+            let text = format!("  {and}{more} {other}{}", if more == 1 { "line" } else { "lines" });
+            lines.push(Line::from(Span::styled(text, th.fg(SOFT))));
+        }
+        lines.extend(wrap(counts, room).into_iter().map(Line::from));
+    } else if let (true, Some((ran, cost))) = (app.lang.compiled(), counts.split_once(". ")) {
+        let ran = format!("  {ran}.");
+        if text_width(&answer) + text_width(&ran) <= room {
+            lines.push(Line::from(vec![Span::styled(answer, green), Span::raw(ran)]));
+        } else {
+            lines.push(Line::from(Span::styled(answer, green)));
+            lines.push(Line::from(ran.trim_start().to_string()));
+        }
+        lines.extend(wrap(cost, room).into_iter().map(Line::from));
+    } else {
+        lines.push(Line::from(Span::styled(answer, green)));
+        lines.extend(wrap(counts, room).into_iter().map(Line::from));
+        if let Some(waited) = &app.trial.waited {
+            lines.push(Line::from(Span::styled(fit(waited, room, th.unicode), th.fg(theme::YELLOW))));
+        }
+    }
+    // Only offer a language that works for this program and is not open yet.
+    let order: &[Lang] = match app.lang {
+        Lang::C => &[Lang::Cpp, Lang::Rust],
+        Lang::Cpp => &[Lang::Rust, Lang::C],
+        Lang::Rust => &[Lang::C, Lang::Cpp],
+        Lang::Asm => &[Lang::C, Lang::Cpp, Lang::Rust],
+    };
+    let next = order.iter().copied().find(|to| !app.is_open(*to) && matches!(app.translation(*to), Some(Ok(_))));
+    let mut line = vec![Span::raw("Next: ")];
+    if let Some(to) = next {
+        line.push(Span::styled(format!("/to {}", to.word()), green));
+        line.push(Span::raw(format!(" to see it in {}, or ", to.name())));
+    }
+    line.push(Span::styled("/examples", green));
+    let end = " for another program";
+    let used: usize = line.iter().map(|s| text_width(&s.content)).sum();
+    line.push(Span::raw(if used + end.len() <= room { end } else { "" }));
+    lines.push(Line::from(line));
+    lines
+}
+
+fn draw_result(f: &mut Frame, th: &Th, area: Rect, lines: Vec<Line<'static>>) {
+    let room = area.width as usize - 4;
+    let spare = (area.height as usize).saturating_sub(lines.len() + 2);
+    let gap = u16::from(f.area().height >= ROOMY && spare > 0);
+    let height = (lines.len() as u16 + 2 + gap).min(area.height);
+    let area = Rect { height, ..area };
+    panel(f, th, area, LINE, Some(title(th, "Result")));
+    for (i, line) in lines.into_iter().take((height - 2) as usize).enumerate() {
+        put(f, area.x + 3, area.y + 1 + gap + i as u16, room as u16, line);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline
+// ---------------------------------------------------------------------------
+
+/// The stage at work: the one that has the marked line, or Execute when an
+/// instruction is waiting to get there.
+fn working_stage(app: &App) -> Option<(&'static str, bool)> {
+    let snap = app.snap.as_ref().filter(|s| !s.halted)?;
+    if explain::waiting(snap) {
+        return Some(("EX", true));
+    }
+    ["EX", "ID", "IF", "MEM", "WB"]
+        .into_iter()
+        .find(|name| snap.stages.iter().any(|s| s.name == *name && s.state == StageState::Normal && s.text.is_some()))
+        .map(|name| (name, false))
+}
+
+/// One stage's instruction in `room` columns, and how to draw it.
+fn stage_text(app: &App, th: &Th, name: &str, room: usize) -> (String, Style) {
+    let stage = app.snap.as_ref().and_then(|s| s.stages.iter().find(|st| st.name == name));
+    // The cycle a wrong guess is found: these instructions stop here.
+    if stage.is_some_and(|st| st.state == StageState::Flush && st.text.is_some()) {
+        return ("dropped".into(), th.fg(SOFT));
+    }
+    if working_stage(app).is_some_and(|(at, waiting)| waiting && at == name) {
+        return ("waiting".into(), th.fg(theme::YELLOW));
+    }
+    match stage.filter(|st| st.state == StageState::Normal).and_then(|st| st.text.as_deref()) {
+        None => ("empty".into(), th.fg(theme::COMMENTS)),
+        Some(t) => (explain::fit_instr(t, room, th.unicode), Style::new()),
+    }
+}
+
+/// The filled block of the stage at work: (label style, instruction style).
+fn block(app: &App, th: &Th, name: &str) -> Option<(Style, Style)> {
+    match working_stage(app)? {
+        (at, _) if at != name => None,
+        (_, true) => Some((th.label(theme::YELLOW), th.bg(theme::YELLOW_ROW))),
+        _ => Some((th.label(GREEN), th.bg(ROW).add_modifier(Modifier::BOLD))),
+    }
+}
+
+/// From 80 columns: five columns, the stage over its instruction.
+fn draw_strip(f: &mut Frame, app: &App, th: &Th, y: u16) {
+    let each = (f.area().width - 6) / 5;
+    for (i, (name, label)) in STAGES.iter().enumerate() {
+        let x = 4 + i as u16 * each;
+        // The last stage has the rest of the row to itself.
+        let last = i + 1 == STAGES.len();
+        let mut room = if last { (f.area().width - 3 - x) as usize } else { each as usize - 2 };
+        let (mut text, mut style) = stage_text(app, th, name, room);
+        if !last && text.ends_with(['…', '~']) {
+            // The column beside it is free on this row.
+            room += 1;
+            (text, style) = stage_text(app, th, name, room);
+        }
+        put(f, x, y, each - 2, Span::styled(*label, th.fg(SOFT)));
+        put(f, x, y + 1, room as u16, Span::styled(text, style));
+        if !last {
+            put(f, x + each - 2, y, 2, Span::styled(th.sym("→", ">"), th.fg(LINE)));
+        }
+        if let Some((top, under)) = block(app, th, name) {
+            let across = if last { room as u16 + 1 } else { each - 1 };
+            fill(f, x - 1, y, across, top);
+            fill(f, x - 1, y + 1, across, under);
+        }
+    }
+}
+
+/// Below 80 columns: five short rows.
+fn draw_stage_rows(f: &mut Frame, app: &App, th: &Th, y: u16) {
+    let width = f.area().width;
+    for (i, (name, label)) in STAGES.iter().enumerate() {
+        let y = y + i as u16;
+        let (text, style) = stage_text(app, th, name, width as usize - 21);
+        put(f, 4, y, 12, Span::styled(*label, th.fg(SOFT)));
+        put(f, 17, y, width - 20, Span::styled(text, style));
+        if let Some((left, right)) = block(app, th, name) {
+            fill(f, 3, y, 12, left);
+            fill(f, 15, y, width - 18, right);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Input line and keys
+// ---------------------------------------------------------------------------
+
+fn draw_input(f: &mut Frame, app: &App, th: &Th, y: u16) {
+    let width = f.area().width;
+    let input = &app.command_input;
+    let active = !input.is_empty() || app.naming;
+    let rule = th.sym("─", "-").repeat(width as usize - 2);
+    let rule_style = th.fg(if active { SOFT } else { LINE });
+    put(f, 1, y, width - 2, Span::styled(rule.clone(), rule_style));
+    put(f, 1, y + 2, width - 2, Span::styled(rule, rule_style));
+
+    if app.typing() {
+        let line = vec![
+            Span::styled(th.sym("❯ ", "> "), th.fg(SOFT)),
+            Span::styled("  Press Esc to come back here", th.fg(SOFT)),
+        ];
+        put(f, 2, y + 1, width - 3, Line::from(line));
+        return;
+    }
+    let hint = if app.naming {
+        "a name for the file"
+    } else if !active {
+        "Type an instruction, or / for commands"
+    } else {
+        let name = input.strip_prefix('/').and_then(|i| i.strip_suffix(' ')).unwrap_or("");
+        COMMANDS.iter().chain(MORE).find(|c| c.name == name).and_then(|c| c.needs).unwrap_or_default()
+    };
+    let tail = input_tail(input, width as usize - 8).to_string();
+    let style = if input.starts_with('/') { th.fg(GREEN) } else { Style::new() };
+    let line = Line::from(vec![
+        Span::styled(th.sym("❯ ", "> "), th.fg(GREEN).add_modifier(Modifier::BOLD)),
+        Span::styled(tail, style),
+        Span::styled(" ", Style::new().add_modifier(Modifier::REVERSED)),
+        Span::styled(format!(" {hint}"), th.fg(SOFT)),
+    ]);
+    put(f, 2, y + 1, width - 3, line);
+}
+
+fn key_style(app: &App, th: &Th, act: Act) -> Style {
+    let mut style = th.strong();
     if app.hover == Some(act) {
         style = style.add_modifier(Modifier::UNDERLINED);
     }
     if app.pressed == Some(act) {
-        // "compressed" press feel: invert while the button is held
         style = style.add_modifier(Modifier::REVERSED);
     }
     style
 }
 
-fn draw_controls(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
-    let row1 = Rect::new(area.x, area.y, area.width, 1);
-    let row2 = Rect::new(area.x, area.y + 1, area.width, 1);
+type Hint = (&'static str, &'static str, Option<Act>);
 
-    // -- row 1: transport buttons ----------------------------------------
-    let assembled = app.assembled();
-    let halted = app.halted();
-    let run_label = if app.running {
-        format!("[ {} Pause ]", th.sym("⏸", "||"))
+/// The keys that do something right now, most useful first.
+fn footer_hints(app: &App, th: &Th) -> Vec<Hint> {
+    let choose = (th.sym("↑ ↓", "Up Down"), "choose", None);
+    let close = ("Esc", "close", Some(Act::Cancel));
+    if app.help_open {
+        return vec![("Esc", "close", Some(Act::Help))];
+    }
+    if app.popup() == Some(Popup::Examples) {
+        return vec![choose, ("Enter", "open", Some(Act::Choice(app.popup_sel))), ("Tab", "language", None), close];
+    }
+    if app.popup().is_some() {
+        return vec![choose, ("Enter", "confirm", Some(Act::Choice(app.popup_sel))), close];
+    }
+    if app.naming {
+        return vec![("Enter", "save", Some(Act::Submit)), ("Esc", "cancel", Some(Act::Cancel))];
+    }
+    if app.writing {
+        return vec![("Esc", "done", Some(Act::StopWriting)), ("Tab", "next view", Some(Act::NextView)), ("Ctrl+S", "save", Some(Act::Save))];
+    }
+    if !app.command_input.is_empty() {
+        return if !app.suggestions().is_empty() {
+            vec![choose, ("Enter", "use it", Some(Act::Submit)), close, ("Type", "to filter", None)]
+        } else if app.command_input.starts_with('/') {
+            vec![("Enter", "confirm", Some(Act::Submit)), close]
+        } else {
+            vec![("Enter", "add it and run", Some(Act::Submit)), ("Esc", "cancel", Some(Act::Cancel))]
+        };
+    }
+    let mut hints = Vec::new();
+    if app.running {
+        hints.push(("Space", "pause", Some(Act::RunPause)));
     } else {
-        format!("[ {} Run ]", th.sym("▶", ">"))
-    };
-    let buttons: Vec<(String, Act, bool, bool)> = vec![
-        ("[ Assemble ]".into(), Act::Assemble, true, false),
-        (
-            format!("[ {} Back ]", th.sym("◀", "<")),
-            Act::Back,
-            app.can_step_back() && !app.running,
-            false,
-        ),
-        (
-            format!("[ Step {} ]", th.sym("▶", ">")),
-            Act::Step,
-            assembled && !halted && !app.running,
-            false,
-        ),
-        (run_label, Act::RunPause, assembled && !halted, true),
-        (
-            format!("[ {} Reset ]", th.sym("⟲", "@")),
-            Act::Reset,
-            assembled,
-            false,
-        ),
+        if app.halted() {
+            hints.push(("Enter", "start over", Some(Act::Step)));
+        } else if app.can_step() && app.steps_by_line() {
+            hints.push(("Enter", "next line", Some(Act::Step)));
+            hints.push((th.sym("→", "->"), "one cycle", Some(Act::Cycle)));
+        } else if app.can_step() {
+            hints.push(("Enter", "step", Some(Act::Step)));
+        }
+        if app.can_step_back() && !app.halted() {
+            hints.push((th.sym("←", "<-"), "back", Some(Act::Back)));
+        }
+        if app.assembled() {
+            hints.push(("Space", if app.halted() { "replay" } else { "play" }, Some(Act::RunPause)));
+        }
+    }
+    hints.push(("Tab", "next view", Some(Act::NextView)));
+    hints.push(("/", "commands", Some(Act::Browse)));
+    hints
+}
+
+fn draw_footer(f: &mut Frame, app: &mut App, th: &Th, y: u16) {
+    let width = f.area().width;
+    let mut hints = footer_hints(app, th);
+    let length = |hints: &[Hint]| hints.iter().map(|(k, w, _)| (text_width(k) + 1 + text_width(w)) as u16).sum::<u16>();
+    // In a narrow window the least needed keys go. The keys page has them.
+    while hints.len() > 2 && 2 + length(&hints) + 2 * (hints.len() as u16 - 1) >= width {
+        hints.remove(hints.len() - 2);
+    }
+    let words = length(&hints);
+    let gaps = hints.len() as u16 - 1;
+    // Tighter gaps in a narrow window.
+    let gap = (2..=3).rev().find(|g| 2 + words + g * gaps < width).unwrap_or(1);
+    let mut x = 2;
+    for (key, what, act) in hints {
+        let style = act.map_or(th.strong(), |act| key_style(app, th, act));
+        let w = (text_width(key) + 1 + text_width(what)) as u16;
+        put(f, x, y, w, Line::from(vec![Span::styled(key, style), Span::styled(format!(" {what}"), th.fg(SOFT))]));
+        if let Some(act) = act {
+            app.hits.push(Hit { rect: Rect::new(x, y, w, 1), act });
+        }
+        x += w + gap;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Popups and the commands panel
+// ---------------------------------------------------------------------------
+
+/// A panel that ends above row `end`, with `rows` rows inside.
+fn popup_panel(f: &mut Frame, th: &Th, end: u16, rows: u16, name: &str) -> Rect {
+    let area = Rect::new(1, end - rows - 2, f.area().width - 2, rows + 2);
+    f.render_widget(Clear, area);
+    panel(f, th, area, SOFT, Some(Span::styled(format!(" {name} "), th.tab())));
+    area
+}
+
+/// One row of a list: a marker, the name and what it does.
+struct Choice<'a> {
+    name: &'a str,
+    what: &'a str,
+    /// Columns for the name.
+    column: usize,
+    act: Act,
+    selected: bool,
+}
+
+fn draw_choice(f: &mut Frame, app: &mut App, th: &Th, area: Rect, y: u16, choice: Choice) {
+    let Choice { name, what, column, act, selected } = choice;
+    let room = area.width as usize - 7;
+    let name = fit(name, room, th.unicode);
+    let what = fit(what, room.saturating_sub(column), th.unicode);
+    let mark = if selected { th.sym("❯ ", "> ") } else { "  " };
+    let line = vec![
+        Span::styled(mark, th.fg(GREEN).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("{name:<column$}"), key_style(app, th, act)),
+        Span::styled(what, th.fg(SOFT)),
     ];
-    let mut x = row1.x + 1;
-    for (label, act, enabled, primary) in buttons {
+    put(f, area.x + 3, y, area.width - 4, Line::from(line));
+    let rect = Rect::new(area.x + 1, y, area.width - 2, 1);
+    if selected {
+        fill(f, rect.x, y, rect.width, th.bg(ROW));
+    }
+    app.hits.push(Hit { rect, act });
+}
+
+/// The question at the bottom of the screen. Returns its first row.
+fn draw_popup(f: &mut Frame, app: &mut App, th: &Th, popup: Popup, end: u16) -> u16 {
+    if popup == Popup::Examples {
+        return draw_examples(f, app, th, end);
+    }
+    let Rect { width, height, .. } = f.area();
+    let mut question = app.question(popup);
+    if popup == Popup::Start && height < SHORT {
+        question.text = "Pick one to begin.".into();
+    }
+    let text = if question.text.is_empty() { Vec::new() } else { wrap(&question.text, width as usize - 7) };
+    let count = question.choices.len() as u16;
+    // Empty rows: under the title and at the bottom, and below the sentence.
+    let edge = u16::from(height >= ROOMY);
+    let gap = u16::from(height >= SHORT && !text.is_empty());
+    let around = text.len() as u16 + 2 * edge + gap;
+    // Leave the program a few rows above a long list.
+    let most = (end - around - 2).saturating_sub(logo::ROWS + 1 + 4).clamp(3, MOST_CHOICES);
+    let visible = count.min(most);
+    let sel = (app.popup_sel as u16).min(count - 1);
+    let first = (sel + 1).saturating_sub(visible);
+    let area = popup_panel(f, th, end, around + visible, &question.title);
+    let mut y = area.y + 1 + edge;
+    for line in text {
+        put(f, area.x + 3, y, area.width - 4, line);
+        y += 1;
+    }
+    y += gap;
+    let column = question.choices.iter().map(|(name, _)| text_width(name)).max().unwrap_or(0) + if width >= SIDE_BY_SIDE { 4 } else { 2 };
+    for at in first..first + visible {
+        let (name, what) = &question.choices[at as usize];
+        let act = Act::Choice(at as usize);
+        draw_choice(f, app, th, area, y + at - first, Choice { name, what, column, act, selected: at == sel });
+    }
+    for (more, y) in [(first, area.y), (count - first - visible, area.bottom() - 1)] {
+        if more > 0 {
+            let label = format!(" {more} more ");
+            let w = label.len() as u16;
+            put(f, area.right() - 2 - w, y, w, Span::styled(label, th.fg(SOFT)));
+        }
+    }
+    area.y
+}
+
+/// The examples in their two groups, and the language they open in.
+fn draw_examples(f: &mut Frame, app: &mut App, th: &Th, end: u16) -> u16 {
+    let height = f.area().height;
+    let edge = u16::from(height >= ROOMY);
+    let gap = u16::from(height >= ROOMY);
+    let count = EXAMPLES.len() as u16;
+    let area = popup_panel(f, th, end, 3 + count + 2 * gap + 2 * edge, "Choose an example");
+    let column = if f.area().width >= SIDE_BY_SIDE { 28 } else { 25 };
+    let mut y = area.y + 1 + edge;
+    let sel = app.popup_sel.min(EXAMPLES.len() - 1);
+    let open = app.example_opens_in(sel);
+    let mut x = area.x + 3;
+    let lead = "Programs open in";
+    put(f, x, y, lead.len() as u16, lead);
+    x += lead.len() as u16 + 1;
+    for lang in EXAMPLES[sel].langs {
+        let label = format!(" {} ", lang.name());
         let w = text_width(&label) as u16;
-        if x + w >= row1.right() {
-            break;
-        }
-        let rect = Rect::new(x, row1.y, w, 1);
-        let style = button_style(app, th, act, enabled, primary);
-        f.render_widget(Paragraph::new(Span::styled(label, style)), rect);
-        if enabled {
-            app.hits.push(Hit { rect, act });
-        }
-        if act == Act::RunPause {
-            app.rect_run_btn = rect;
-        }
-        x += w + 2;
+        put(f, x, y, w, Span::styled(label, if *lang == open { th.tab() } else { th.fg(SOFT) }));
+        app.hits.push(Hit { rect: Rect::new(x, y, w, 1), act: Act::Opens(*lang) });
+        x += w + 1;
     }
-
-    // -- row 2: speed slider · samples · hints ----------------------------
-    let mut x = row2.x + 1;
-    let put = |f: &mut Frame, x: u16, text: &str, style: Style| -> u16 {
-        let w = text_width(&text) as u16;
-        f.render_widget(
-            Paragraph::new(Span::styled(text.to_string(), style)),
-            Rect::new(x, row2.y, w, 1),
-        );
-        w
-    };
-
-    x += put(f, x, "speed ", th.dim());
-    // the slider: a clickable/draggable track with 7 stops
-    let track_w: u16 = 15;
-    let knob_pos =
-        ((app.speed_idx as f32 / (SPEEDS.len() - 1) as f32) * (track_w - 1) as f32).round() as u16;
-    x += put(f, x, th.sym("├", "["), th.dim());
-    let track_rect = Rect::new(x, row2.y, track_w, 1);
-    for i in 0..track_w {
-        let (sym, style) = if i == knob_pos {
-            (th.sym("●", "O"), th.accent().add_modifier(Modifier::BOLD))
-        } else if i < knob_pos {
-            (th.sym("━", "="), th.accent())
-        } else {
-            (th.sym("─", "-"), th.dim())
-        };
-        put(f, x + i, sym, style);
+    y += 1 + gap;
+    for (at, example) in EXAMPLES.iter().enumerate() {
+        if at == 0 || at == PROCESSOR_EXAMPLES {
+            y += if at == 0 { 0 } else { gap };
+            let heading = if at == 0 { "How the processor works" } else { "Programs" };
+            put(f, area.x + 3, y, area.width - 4, Span::styled(heading, bold()));
+            y += 1;
+        }
+        let choice = Choice { name: example.title, what: example.what, column, act: Act::Choice(at), selected: at == sel };
+        draw_choice(f, app, th, area, y, choice);
+        y += 1;
     }
-    app.speed_track = track_rect;
-    app.hits.push(Hit {
-        rect: track_rect,
-        act: Act::SpeedTrack,
-    });
-    x += track_w;
-    x += put(f, x, th.sym("┤", "]"), th.dim());
-    x += put(f, x, &format!(" {:<9}", app.speed().label()), Style::new());
-
-    // sample selector
-    let sample_label = format!("sample {} {}", th.sym("▾", "v"), trunc(&app.file_name, 24));
-    let style = if app.pressed == Some(Act::SampleToggle) {
-        Style::new().add_modifier(Modifier::REVERSED)
-    } else if app.hover == Some(Act::SampleToggle) || app.menu_open {
-        th.accent().add_modifier(Modifier::BOLD)
-    } else {
-        th.info()
-    };
-    let w = text_width(&sample_label) as u16;
-    if x + w < row2.right() {
-        let rect = Rect::new(x, row2.y, w, 1);
-        f.render_widget(Paragraph::new(Span::styled(sample_label, style)), rect);
-        app.hits.push(Hit {
-            rect,
-            act: Act::SampleToggle,
-        });
-        x += w + 3;
-    }
-    let _ = x;
+    area.y
 }
 
-// ---------------------------------------------------------------------------
-// Overlays: samples menu, help, tour
-// ---------------------------------------------------------------------------
-
-fn draw_sample_menu(f: &mut Frame, app: &mut App, th: &Th, controls: Rect) {
-    let w = (SAMPLES
-        .iter()
-        .map(|s| text_width(&s.name))
-        .max()
-        .unwrap_or(10)
-        + 6) as u16;
-    let h = SAMPLES.len() as u16 + 2;
-    let x = (controls.x + 24).min(f.area().width.saturating_sub(w + 1));
-    let y = controls.y.saturating_sub(h);
-    let rect = Rect::new(x, y, w, h);
-    f.render_widget(Clear, rect);
-    let block = Block::bordered()
-        .border_set(th.border_set())
-        .border_style(th.accent())
-        .title(Span::styled(
-            " samples ",
-            Style::new().add_modifier(Modifier::BOLD),
-        ));
-    let inner = block.inner(rect);
-    f.render_widget(block, rect);
-    for (i, sample) in SAMPLES.iter().enumerate() {
-        let row = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
-        let act = Act::Sample(i);
-        let selected = app.menu_sel == i || app.hover == Some(act);
-        let style = if app.pressed == Some(act) || selected {
-            Style::new().add_modifier(Modifier::REVERSED)
-        } else {
-            Style::new()
-        };
-        f.render_widget(
-            Paragraph::new(Span::styled(format!(" {} ", sample.name), style)),
-            row,
-        );
-        app.hits.push(Hit { rect: row, act });
+/// What `/` lists, right above the input. Returns its first row.
+fn draw_commands(f: &mut Frame, app: &mut App, th: &Th, end: u16) -> u16 {
+    let commands = app.suggestions();
+    let edge = u16::from(f.area().height >= ROOMY);
+    let rows = commands.len() as u16;
+    let area = Rect::new(1, end - rows - 2 - edge, f.area().width - 2, rows + 2 + edge);
+    panel(f, th, area, LINE, Some(title(th, "Commands")));
+    let count = format!(" {rows} of {} ", COMMANDS.len());
+    let w = count.len() as u16;
+    put(f, area.right() - 2 - w, area.y, w, Span::styled(count, th.fg(SOFT)));
+    for (i, command) in commands.iter().enumerate() {
+        let name = format!("/{}", command.name);
+        let choice = Choice { name: &name, what: command.hint, column: 14, act: Act::Command(i), selected: app.command_sel == i };
+        draw_choice(f, app, th, area, area.y + 1 + i as u16, choice);
     }
+    area.y
 }
 
-/// Every key, with a short example of when to use it. Also used by tests.
-pub(crate) fn help_lines(unicode: bool) -> Vec<(String, &'static str)> {
-    let s = |u: &'static str, a: &'static str| if unicode { u } else { a };
-    vec![
-        (format!("{} / n", s("→", "right")), "step one cycle"),
-        (s("←", "left").to_string(), "step back one cycle"),
-        ("space".into(), "run / pause"),
-        ("+ / -".into(), "faster / slower (also ] and [)"),
-        ("f".into(), "fast mode: full speed, no animation"),
-        (format!("{} / j k", s("↑ ↓", "up down")), "select a source line"),
-        ("b".into(), "breakpoint on the selected line"),
-        ("r".into(), "reset to cycle 0"),
-        ("a".into(), "assemble again (reloads the file)"),
-        ("tab / t".into(), "Pipeline or Registers + memory"),
-        ("h".into(), "registers in hex or decimal"),
-        ("g / G".into(), "memory: data or stack"),
-        ("PgUp / PgDn".into(), "memory: scroll a page"),
-        ("s".into(), "pick a sample program"),
-        ("/".into(), "type a command, e.g. /open, /serve"),
-        ("?".into(), "this help (any key closes it)"),
-        ("q".into(), "quit"),
-    ]
-}
-
-fn draw_help(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
-    let entries = help_lines(th.unicode);
-    let example = [
-        "Example: press j until the line after a loop,",
-        "b to set a breakpoint, then space to run to it.",
+/// Every key, and what it does, in two columns. `tight` puts related keys
+/// on one row, where there is little room.
+fn key_lines(th: &Th, tight: bool) -> Vec<(&'static str, &'static str)> {
+    let mut keys = vec![
+        ("Enter", "step, next line"),
+        (th.sym("← →", "<- ->"), "one cycle"),
+        ("Space", "play or pause"),
+        ("Tab", "next view"),
+        ("Shift+Tab", "view before"),
+        ("PgUp PgDn", "scroll"),
+        (th.sym("↑ ↓", "Up Down"), "earlier input"),
+        ("/", "commands"),
+        ("?", "this page"),
+        ("Esc", "close, or done"),
+        ("Ctrl+S", "save"),
     ];
-    let want_h = entries.len() as u16 + example.len() as u16 + 3;
-    let w = 58u16.min(area.width.saturating_sub(4));
-    let h = want_h.min(area.height.saturating_sub(2));
-    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h);
-    f.render_widget(Clear, rect);
-    let block = Block::bordered()
-        .border_set(th.border_set())
-        .border_style(th.info())
-        .title(Span::styled(
-            " keys ",
-            Style::new().add_modifier(Modifier::BOLD),
-        ));
-    let inner = block.inner(rect);
-    f.render_widget(block, rect);
-    let mut lines: Vec<Line> = entries
-        .iter()
-        .map(|(k, what)| {
-            Line::from(vec![
-                Span::styled(format!(" {k:<13}"), th.info().add_modifier(Modifier::BOLD)),
-                Span::raw(what.to_string()),
-            ])
-        })
-        .collect();
-    lines.push(Line::from(""));
-    for e in example {
-        lines.push(Line::styled(format!(" {e}"), th.dim()));
-    }
-    f.render_widget(Paragraph::new(lines), inner);
-    app.hits.push(Hit {
-        rect,
-        act: Act::Help,
+    keys.extend(if tight {
+        vec![("Ctrl+Z", "undo typing, Ctrl+Y redo"), ("Ctrl+U", "clear, Ctrl+W one word")]
+    } else {
+        vec![("Ctrl+Z", "undo typing"), ("Ctrl+Y", "redo typing"), ("Ctrl+U", "clear input"), ("Ctrl+W", "delete word")]
     });
+    keys.push(("Ctrl+C", "quit"));
+    keys
 }
 
-fn draw_tour(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
-    let Some(tour) = &app.tour else { return };
-    app.tour_shown = true;
-    let step = tour.step.min(TOUR_STEPS.len() - 1);
-    let (title, mut body) = TOUR_STEPS[step];
-    if step == 0 && area.width < SOURCE_PANE_MIN {
-        body = "Your program runs through the five stages above; at 80 columns \
-or wider its source sits beside them. Edit the file in your editor, then \
-press [a] Assemble to reload it.";
-    }
-    let target = match step {
-        0 => app.rect_source,
-        1 => Rect::new(
-            app.rect_run_btn.x.saturating_sub(1),
-            app.rect_run_btn.y,
-            app.rect_run_btn.width + 2,
-            1,
-        ),
-        _ => app.rect_pipeline,
-    };
+/// How to select text while riscvsim uses the mouse.
+const SELECTING: &str = "To select text, hold Fn in Terminal, Option in iTerm2, or Shift in most others.";
 
-    // Spotlight: dim every cell outside the target panel.
-    let buf = f.buffer_mut();
-    for y in area.y..area.bottom() {
-        for x in area.x..area.right() {
-            if !target.contains(Position { x, y }) {
-                buf[(x, y)].modifier.insert(Modifier::DIM);
-            }
+/// The keys, and the commands the panel leaves out. Returns its first row.
+fn draw_keys(f: &mut Frame, th: &Th, end: u16) -> u16 {
+    let Rect { width, height, .. } = f.area();
+    let side = width >= SIDE_BY_SIDE && height >= SHORT;
+    let keys = key_lines(th, side && height < 32);
+    let edge = u16::from(height >= ROOMY);
+    let strong = th.strong();
+    let row = |name: &str, what: &str, column: usize| {
+        Line::from(vec![Span::styled(format!("{name:<column$}"), strong), Span::styled(what.to_string(), th.fg(SOFT))])
+    };
+    let names = |list: &[super::commands::Command]| list.iter().map(|c| format!("/{}", c.name)).collect::<Vec<_>>().join(" ");
+    let mut foot = if side { Vec::new() } else { wrap(&format!("Also {}", names(MORE)), width as usize - 7) };
+    foot.extend(wrap(&format!("Type / for {}", names(COMMANDS)), width as usize - 7));
+    foot.extend(wrap(SELECTING, width as usize - 7));
+    let tall = |list: usize| list.div_ceil(2) as u16;
+    let more = if side { tall(MORE.len()) } else { 0 };
+    let rows = tall(keys.len()) + edge + more + if side { edge } else { 0 } + foot.len() as u16;
+    let area = popup_panel(f, th, end, rows + 2 * edge, "Keys");
+    let half = (area.width - 4) / 2;
+    let mut y = area.y + 1 + edge;
+    // Down the first column, then down the second.
+    let mut list = |rows: Vec<Line<'static>>, y: u16| {
+        let each = tall(rows.len());
+        for (i, line) in rows.into_iter().enumerate() {
+            let (across, down) = (i as u16 / each, i as u16 % each);
+            put(f, area.x + 3 + across * half, y + down, half, line);
         }
-    }
-    // Bright ring around the target.
-    if target.height >= 2 {
-        f.render_widget(
-            Block::bordered()
-                .border_set(th.border_set())
-                .border_style(th.accent().add_modifier(Modifier::BOLD)),
-            target,
-        );
-    }
-
-    // Callout card near the target. Step 1 belongs in the terminal/log panel
-    // below the source spotlight, so that panel is a hard boundary for it.
-    let (rect, body_lines) = tour_callout_layout(step, body, target, app.rect_terminal, area);
-    f.render_widget(Clear, rect);
-    let block = Block::bordered()
-        .border_set(th.border_set())
-        .border_style(th.accent().add_modifier(Modifier::BOLD));
-    let inner = block.inner(rect);
-    f.render_widget(block, rect);
-
-    let mut lines: Vec<Line> = vec![Line::from(vec![
-        Span::styled(
-            format!(" {} ", logo::mini_mark(th.unicode)),
-            th.accent().add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
-    ])];
-    for l in body_lines {
-        lines.push(Line::raw(format!(" {l}")));
-    }
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
-
-    // actions row: [ Next ] · Skip · dots
-    let last = step == TOUR_STEPS.len() - 1;
-    let next_label = if last { "[ Got it ]" } else { "[ Next ]" };
-    let actions_y = rect.bottom() - 2;
-    let mut x = inner.x + 1;
-    let next_style = if app.pressed == Some(Act::TourNext) {
-        th.accent().add_modifier(Modifier::REVERSED)
-    } else if app.hover == Some(Act::TourNext) {
-        th.accent()
-            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-    } else {
-        th.accent().add_modifier(Modifier::BOLD)
+        y + each + edge
     };
-    let nw = text_width(&next_label) as u16;
-    let next_rect = Rect::new(x, actions_y, nw, 1);
-    f.render_widget(
-        Paragraph::new(Span::styled(next_label, next_style)),
-        next_rect,
-    );
-    app.hits.push(Hit {
-        rect: next_rect,
-        act: Act::TourNext,
-    });
-    x += nw + 3;
-
-    let skip_style = if app.hover == Some(Act::TourSkip) {
-        Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-    } else {
-        th.dim().add_modifier(Modifier::UNDERLINED)
-    };
-    let skip_rect = Rect::new(x, actions_y, 4, 1);
-    f.render_widget(Paragraph::new(Span::styled("Skip", skip_style)), skip_rect);
-    app.hits.push(Hit {
-        rect: skip_rect,
-        act: Act::TourSkip,
-    });
-
-    let dots: String = (0..TOUR_STEPS.len())
-        .map(|i| {
-            if i == step {
-                th.sym("●", "*")
-            } else {
-                th.sym("○", ".")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    let dw = text_width(&dots) as u16;
-    f.render_widget(
-        Paragraph::new(Span::styled(dots, th.dim())),
-        Rect::new(inner.right().saturating_sub(dw + 1), actions_y, dw, 1),
-    );
-}
-
-fn wrap_text(text: &str, width: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut cur = String::new();
-    for word in text.split_whitespace() {
-        if !cur.is_empty() && text_width(&cur) + 1 + text_width(&word) > width {
-            lines.push(std::mem::take(&mut cur));
-        }
-        if !cur.is_empty() {
-            cur.push(' ');
-        }
-        cur.push_str(word);
+    y = list(keys.iter().map(|(key, what)| row(key, what, if side { 12 } else { 11 })).collect(), y);
+    if side {
+        y = list(MORE.iter().map(|c| row(&format!("/{}", c.name), c.hint, 12)).collect(), y);
     }
-    if !cur.is_empty() {
-        lines.push(cur);
+    for (i, line) in foot.into_iter().enumerate() {
+        let spans: Vec<Span> = line
+            .split_inclusive(' ')
+            .map(|w| Span::styled(w.to_string(), if w.starts_with('/') && w.trim().len() > 1 { strong } else { th.fg(SOFT) }))
+            .collect();
+        put(f, area.x + 3, y + i as u16, area.width - 4, Line::from(spans));
     }
-    lines
-}
-
-fn tour_callout_layout(
-    step: usize,
-    body: &str,
-    target: Rect,
-    terminal: Rect,
-    area: Rect,
-) -> (Rect, Vec<String>) {
-    let w = if step == 0 {
-        76u16.min(terminal.width.saturating_sub(2))
-    } else {
-        46u16.min(area.width.saturating_sub(4))
-    };
-    let body_lines = wrap_text(body, w.saturating_sub(4) as usize);
-    let desired_h = (body_lines.len() as u16) + 5;
-    let rect = if step == 0 {
-        // Inside the terminal panel; on a narrow window the text wraps to
-        // more lines, so the card grows upward instead of cutting it.
-        let need = body_lines.len() as u16 + 4; // borders, title, actions
-        let x = terminal.x + terminal.width.saturating_sub(w) / 2;
-        if need <= terminal.height {
-            Rect::new(x, terminal.y, w, desired_h.min(terminal.height))
-        } else {
-            let h = need.min(area.height);
-            Rect::new(x, terminal.bottom().saturating_sub(h), w, h)
-        }
-    } else {
-        let below = target.bottom() + 1 + desired_h <= area.bottom();
-        let y = if below {
-            target.bottom().min(area.bottom() - desired_h)
-        } else {
-            target.y.saturating_sub(desired_h).max(area.y + 1)
-        };
-        let x = (target.x + 2).min(area.right().saturating_sub(w + 2));
-        Rect::new(x, y, w, desired_h)
-    };
-    (rect, body_lines)
+    area.y
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::app::Caps;
+    use crate::term::Depth;
+    use crate::tui::app::{Caps, Clock, Speed};
+    use crate::tui::prefs;
+    use crate::tui::samples::SAMPLES;
+    use crate::tui::theme::Theme;
     use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
+    use ratatui::crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::style::Color;
     use ratatui::Terminal;
     use std::sync::{Arc, Mutex};
 
@@ -1853,10 +1582,20 @@ mod tests {
         app
     }
 
-    fn render(app: &mut App, w: u16, h: u16) -> String {
+    /// The frame itself, for tests that look at colors.
+    fn cells(app: &mut App, w: u16, h: u16) -> Buffer {
         let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
         t.draw(|f| draw(f, app)).unwrap();
-        let buf = t.backend().buffer().clone();
+        t.backend().buffer().clone()
+    }
+
+    /// The words on a screen in reading order, without panel edges.
+    fn flat(screen: &str) -> String {
+        screen.replace(['│', '|'], " ").split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn render(app: &mut App, w: u16, h: u16) -> String {
+        let buf = cells(app, w, h);
         (0..h)
             .map(|y| {
                 let mut line = String::new();
@@ -1897,7 +1636,7 @@ mod tests {
             let mut app = sample_app(true);
             app.caps = caps;
             app.dismiss_welcome();
-            app.step(4, true);
+            app.step(4);
             let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
             t.draw(|f| draw(f, &mut app)).unwrap();
             let buf = t.backend().buffer().clone();
@@ -1912,75 +1651,914 @@ mod tests {
     /// are also written out for review.
     #[test]
     fn screens_fit_and_show_the_footer() {
-        let mut shots = Vec::new();
-        for (w, h) in [(80u16, 24u16), (120, 36)] {
+        for (w, h) in [(60u16, 24u16), (80, 24), (92, 29), (120, 40), (160, 40)] {
             let mut app = sample_app(true);
-            shots.push((format!("welcome.{w}x{h}"), render(&mut app, w, h)));
+            let start = render(&mut app, w, h);
+            for needle in [
+                "riscvsim",
+                "Watch a processor run your code",
+                "How it works",
+                "Fetch        get the next instruction",
+                "Write back   save the result",
+                "❯ Step through an example",
+                "Open a file",
+                "Browse all commands",
+            ] {
+                assert!(start.contains(needle), "{needle} missing at {w}x{h}:\n{start}");
+            }
+            let last = start.lines().last().unwrap();
+            assert_eq!(last, "  ↑ ↓ choose   Enter confirm   Esc close");
+            assert!(!start.contains("Type an instruction"), "the popup covers the input:\n{start}");
+            crate::snapshots::check(&format!("tui.start.{w}x{h}"), &start);
             app.dismiss_welcome();
-            for _ in 0..4 {
-                app.step(1, true);
-            }
+            app.step(4);
             let main = render(&mut app, w, h);
-            let last = main.lines().last().unwrap().to_string();
-            assert!(last.contains("quit"), "footer at {w}: {last}");
-            if w >= 120 {
-                for hint in ["step", "back", "run", "reset", "help", "quit"] {
-                    assert!(last.contains(hint), "{hint} missing at {w}: {last}");
-                }
+            let last = main.lines().last().unwrap();
+            for hint in ["Enter step", "back", "Space play", "Tab next view", "/ commands"] {
+                assert!(last.contains(hint), "{hint} missing at {w}: {last}");
             }
-            shots.push((format!("pipeline.{w}x{h}"), main));
         }
         let mut ascii = sample_app(false);
+        ascii.caps.color = false;
+        crate::snapshots::check("tui.start.ascii-nocolor.80x24", &render(&mut ascii, 80, 24));
         ascii.dismiss_welcome();
-        ascii.step(3, true);
+        ascii.step(3);
         let text = render(&mut ascii, 80, 24);
-        assert!(text.is_ascii(), "ASCII mode drew non-ASCII:\n{text}");
-        shots.push(("pipeline.ascii.80x24".into(), text));
+        assert!(text.is_ascii() && !text.contains('?'), "every symbol has an ASCII form:\n{text}");
 
         let mut tiny = sample_app(true);
         tiny.dismiss_welcome();
         let small = render(&mut tiny, 50, 12);
         assert!(small.contains("needs a bigger window") && small.contains("50x12"), "{small}");
-        shots.push(("too-small.50x12".into(), small));
+    }
 
-        if let Some(dir) = std::env::var_os("RISCVSIM_CAPTURE_DIR") {
-            let dir = std::path::PathBuf::from(dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            for (name, text) in shots {
-                std::fs::write(dir.join(format!("tui.{name}.txt")), text).unwrap();
+    /// The color of each logo row, after checking that the row is one solid
+    /// piece: a background on exactly its columns, and nothing but spaces.
+    fn mark_colors(app: &mut App) -> [Color; 4] {
+        let buf = cells(app, 80, 24);
+        std::array::from_fn(|row| {
+            let y = row as u16;
+            let (x, w) = logo::bar(y);
+            let color = buf[(x, y)].bg;
+            assert_ne!(color, Color::Reset);
+            for at in 0..logo::TEXT_COLUMN {
+                let inside = (x..x + w).contains(&at);
+                assert_eq!(buf[(at, y)].symbol(), " ");
+                assert_eq!(buf[(at, y)].bg, if inside { color } else { Color::Reset }, "row {y}, column {at}");
+            }
+            color
+        })
+    }
+
+    /// The dark theme at full color, which unit tests draw with.
+    fn dark(tone: Tone) -> Color {
+        Th { color: true, unicode: true, depth: Depth::Full, light: false }.color(tone)
+    }
+
+    #[test]
+    fn the_logo_is_solid_and_moves_down_a_row_each_cycle() {
+        let [l0, l1, l2, l3] = theme::LOGO.map(dark);
+        let mut app = sample_app(true);
+        app.load_sample(1);
+        app.dismiss_welcome();
+        assert_eq!(mark_colors(&mut app), [l0, l1, l2, l3]);
+        app.step(1);
+        assert_eq!(mark_colors(&mut app), [l3, l0, l1, l2]);
+        app.step(6);
+        assert_eq!(mark_colors(&mut app), [l1, l2, dark(theme::YELLOW), l0], "cycle 7 waits");
+        app.step(3);
+        assert_eq!(mark_colors(&mut app), [l0, l1, l2, l3], "done is at rest");
+        // Without color or without Unicode the rows are plain marks.
+        for caps in [Caps { color: false, unicode: true }, Caps { color: true, unicode: false }] {
+            app.caps = caps;
+            let buf = cells(&mut app, 80, 24);
+            for y in 0..logo::ROWS {
+                let (x, w) = logo::bar(y);
+                for at in 0..logo::TEXT_COLUMN {
+                    let cell = &buf[(at, y)];
+                    assert_eq!(cell.symbol(), if (x..x + w).contains(&at) { "#" } else { " " });
+                    assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset));
+                }
             }
         }
     }
 
-    fn first_callout_at(width: u16, height: u16) -> (Rect, Rect, usize) {
-        let area = Rect::new(0, 0, width, height);
-        let [_header, body, terminal, _controls, _prompt, _status] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(12),
-            Constraint::Length(7),
-            Constraint::Length(2),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .areas(area);
-        let [source, _right] =
-            Layout::horizontal([Constraint::Percentage(38), Constraint::Percentage(62)])
-                .areas(body);
-        let (callout, lines) = tour_callout_layout(0, TOUR_STEPS[0].1, source, terminal, area);
-        (callout, terminal, lines.len())
+    /// Every color depth and both sides of the table.
+    fn looks() -> impl Iterator<Item = (Depth, Theme)> {
+        [Depth::Full, Depth::Indexed, Depth::Basic].into_iter().flat_map(|depth| [(depth, Theme::Dark), (depth, Theme::Light)])
     }
 
     #[test]
-    fn first_tour_callout_stays_inside_log_panel_at_supported_sizes() {
-        for (width, height) in [(80, 24), (150, 44)] {
-            let (callout, terminal, body_lines) = first_callout_at(width, height);
-            assert!(callout.x >= terminal.x);
-            assert!(callout.y >= terminal.y);
-            assert!(callout.right() <= terminal.right());
-            assert!(callout.bottom() <= terminal.bottom());
+    fn the_logo_always_has_four_colors() {
+        for (depth, theme) in looks() {
+            for (name, mut app) in every_screen(FULL) {
+                app.depth = depth;
+                app.prefs.theme = theme;
+                // Below this size a program has one row instead of the logo.
+                let buf = cells(&mut app, 92, 29);
+                let bars: Vec<Color> = (0..logo::ROWS).map(|row| buf[(logo::bar(row).0, row)].bg).collect();
+                if name == "/keys" && bars.contains(&Color::Reset) {
+                    continue;
+                }
+                let different: std::collections::HashSet<Color> = bars.iter().copied().collect();
+                assert_eq!(different.len(), 4, "{name}, {depth:?}, {theme:?}: {bars:?}");
+                assert!(!different.contains(&Color::Reset), "{name}: {bars:?}");
+            }
+        }
+    }
 
-            // Border interior has room for title + body before the actions row.
-            assert!(1 + body_lines < callout.height.saturating_sub(2) as usize);
+    #[test]
+    fn motion_off_stops_the_logo() {
+        let mut app = sample_app(true);
+        assert!(app.launching());
+        app.prefs.motion = false;
+        assert!(!app.launching());
+        let rest = theme::LOGO.map(dark);
+        assert_eq!(mark_colors(&mut app), rest);
+        app.dismiss_welcome();
+        app.step(1);
+        assert_eq!(mark_colors(&mut app), rest);
+        type_line(&mut app, "/motion on");
+        assert!(app.prefs.motion);
+        type_line(&mut app, "/motion off");
+        assert!(!app.prefs.motion);
+        type_line(&mut app, "/motion");
+        assert!(render(&mut app, 80, 24).contains("It is off now."), "the choices, not an error");
+    }
+
+    const POPUPS: [&str; 10] = ["/examples", "/open", "/to", "/speed", "/theme", "/new", "/motion", "/mouse", "/break", "/language"];
+
+    /// Every kind of screen: stepping, waiting, done, an error, each view,
+    /// the commands, the keys and each popup.
+    fn every_screen(caps: Caps) -> Vec<(String, App)> {
+        let app = || {
+            let mut app = sample_app(caps.unicode);
+            app.caps = caps;
+            app
+        };
+        let ready = || {
+            let mut app = app();
+            app.dismiss_welcome();
+            app
+        };
+        let mut screens = vec![("start".to_string(), app())];
+        for cycle in [0, 1, 5, 20] {
+            let mut app = ready();
+            app.step(cycle);
+            screens.push((format!("cycle {cycle}"), app));
+        }
+        let mut waiting = ready();
+        waiting.load_sample(1);
+        waiting.step(7);
+        screens.push(("waiting".into(), waiting));
+        let mut dropped = ready();
+        dropped.load_sample(2);
+        while dropped.snap.as_ref().unwrap().view.flushed.is_empty() {
+            dropped.step(1);
+        }
+        screens.push(("dropped".into(), dropped));
+        let mut wrong = ready();
+        wrong.source = "addi t0, zero, 1\nadd t0 t1\n".into();
+        wrong.assemble();
+        assert!(!wrong.errors.is_empty());
+        screens.push(("error".into(), wrong));
+        for line in ["/memory", "/log", "/break 4", "/keys", "/nonsense"].into_iter().chain(POPUPS) {
+            let mut app = ready();
+            app.step(4);
+            type_line(&mut app, line);
+            screens.push((line.into(), app));
+        }
+        // Other languages: stepping, done, a translation, and refusals.
+        for (name, at, lines) in [
+            ("c", 4, &[][..]),
+            ("c done", 4, &["/finish"][..]),
+            ("c stack", 7, &["/memory"][..]),
+            ("c to rust", 4, &["/to rust"][..]),
+            ("c to cpp", 4, &["/to cpp"][..]),
+            ("asm to c", 3, &["/restart", "/to c"][..]),
+        ] {
+            let mut app = ready();
+            app.load_example(at, None);
+            app.step(56);
+            for line in lines {
+                type_line(&mut app, line);
+            }
+            screens.push((name.into(), app));
+        }
+        let mut rust = ready();
+        rust.load_example(6, Some(Lang::Rust));
+        rust.step(20);
+        screens.push(("rust".into(), rust));
+        let mut refused = ready();
+        refused.lang = Lang::C;
+        refused.source = "int main() {\n    float x = 1;\n    return 0;\n}\n".into();
+        refused.assemble();
+        assert!(!refused.errors.is_empty());
+        screens.push(("refused".into(), refused));
+        // Writing: fine, with an error, saving, and leaving.
+        for (name, line) in [("writing", "/edit 6"), ("writing error", "/edit 6"), ("naming", "/save"), ("save", "/edit 6"), ("typed mistake", "")] {
+            let mut app = ready();
+            if name != "typed mistake" {
+                app.load_example(7, None);
+                type_line(&mut app, line);
+            }
+            match name {
+                "writing error" | "save" => {
+                    write(&mut app, "((");
+                    app.check();
+                    assert!(!app.errors.is_empty());
+                }
+                "typed mistake" => type_line(&mut app, "adi t0, t0, 1"),
+                _ => {}
+            }
+            if name == "save" {
+                ctrl(&mut app, 'c');
+            }
+            screens.push((name.into(), app));
+        }
+        let mut commands = ready();
+        key(&mut commands, '/');
+        screens.push(("commands".into(), commands));
+        screens
+    }
+
+    const FULL: Caps = Caps { color: true, unicode: true };
+
+    /// The green cells of a frame: green letters, and cells filled green.
+    fn green_cells(buf: &Buffer, green: Color) -> Vec<(u16, u16)> {
+        let area = buf.area;
+        (0..area.height)
+            .flat_map(|y| (0..area.width).map(move |x| (x, y)))
+            .filter(|at| buf[*at].bg == green || (buf[*at].fg == green && buf[*at].symbol() != " "))
+            .collect()
+    }
+
+    /// Replaces "no_screen_uses_blue_cyan_or_gray": slate and violet are the
+    /// design now, and green is what must stay rare.
+    #[test]
+    fn green_is_only_for_what_happens_now() {
+        for (depth, theme) in looks() {
+            let th = Th { color: true, unicode: true, depth, light: theme == Theme::Light };
+            let green = th.color(GREEN);
+            for (name, mut app) in every_screen(FULL) {
+                app.depth = depth;
+                app.prefs.theme = theme;
+                let buf = cells(&mut app, 92, 29);
+                let logo = |x: u16, y: u16| y < logo::ROWS && x < logo::TEXT_COLUMN;
+                let progress = |x: u16, y: u16| y == 1 && x >= 92 - 26;
+                let stage = |x: u16, y: u16| buf[(x, y)].bg == green && x > 2;
+                let rest: Vec<(u16, u16)> =
+                    green_cells(&buf, green).into_iter().filter(|(x, y)| !logo(*x, *y) && !progress(*x, *y) && !stage(*x, *y)).collect();
+                let stepping = name.starts_with("cycle ") && name != "cycle 20" || matches!(name.as_str(), "waiting" | "dropped" | "c" | "rust");
+                if stepping {
+                    assert!(rest.len() < 12, "{name}, {depth:?}, {theme:?}: {} green cells at {rest:?}", rest.len());
+                }
+                // Borders, titles, tabs and the keys are never green.
+                for (x, y) in green_cells(&buf, green) {
+                    let symbol = buf[(x, y)].symbol();
+                    assert!(!"╭╮╰╯│─".contains(symbol) || symbol == " ", "{name}, {depth:?}, {theme:?}: a green border at {x},{y}");
+                    assert!(y < 28, "{name}, {depth:?}, {theme:?}: a green key at {x},{y}");
+                }
+            }
+        }
+    }
+
+    /// Follow every panel from its top left corner all the way round.
+    #[test]
+    fn every_panel_border_is_closed() {
+        for (w, h) in [(60u16, 20u16), (60, 24), (80, 20), (80, 24), (92, 29), (120, 40), (160, 40)] {
+            for (name, mut app) in every_screen(FULL) {
+                let buf = cells(&mut app, w, h);
+                let at = |x: u16, y: u16| buf[(x, y)].symbol();
+                let screen = render(&mut app, w, h);
+                let mut corners = 0;
+                let mut panels = 0;
+                for y in 0..h {
+                    for x in 0..w {
+                        corners += u32::from(["╭", "╮", "╰", "╯"].contains(&at(x, y)));
+                        if at(x, y) != "╭" {
+                            continue;
+                        }
+                        panels += 1;
+                        let right = (x + 1..w).find(|x| at(*x, y) == "╮").unwrap_or_else(|| panic!("{name} {w}x{h}: open top\n{screen}"));
+                        let bottom = (y + 1..h).find(|y| at(x, *y) != "│").unwrap();
+                        assert_eq!((at(x, bottom), at(right, bottom)), ("╰", "╯"), "{name} {w}x{h}\n{screen}");
+                        assert!((y + 1..bottom).all(|y| at(right, y) == "│"), "{name} {w}x{h}: open side\n{screen}");
+                        // Only a title, a tab or "3 more" interrupts an edge.
+                        for edge in [y, bottom] {
+                            let line: String = (x + 1..right).map(|x| at(x, edge)).collect();
+                            assert!(line.starts_with('─') && line.ends_with('─'), "{name} {w}x{h}: {line}");
+                        }
+                    }
+                }
+                assert!(panels > 0, "{name} {w}x{h}: no panels\n{screen}");
+                assert_eq!(corners, 4 * panels, "{name} {w}x{h}: a cut panel\n{screen}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_color_and_ascii_hold_on_every_screen() {
+        for (name, mut app) in every_screen(Caps { color: false, unicode: true }) {
+            for cell in cells(&mut app, 80, 24).content() {
+                assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset), "{name}");
+            }
+        }
+        for color in [false, true] {
+            for (name, mut app) in every_screen(Caps { color, unicode: false }) {
+                let text = render(&mut app, 80, 24);
+                assert!(text.chars().all(|c| c == '\n' || (' '..='~').contains(&c)), "{name}:\n{text}");
+                assert!(!text.replace("see this page", "").contains("??"), "{name}:\n{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_total_is_right_for_every_sample() {
+        for (i, sample) in SAMPLES.iter().enumerate() {
+            let mut app = ready_app();
+            app.load_sample(i);
+            let total = app.trial.total.expect(sample.file);
+            assert_eq!(app.snap.as_ref().unwrap().cycle, 0, "the count runs a copy");
+            app.step(5);
+            let screen = render(&mut app, 80, 24);
+            assert!(screen.contains(&format!("cycle 5 of {total}")) && screen.contains("━━━"), "{screen}");
+            app.step(1000);
+            assert!(app.halted());
+            assert_eq!(app.snap.as_ref().unwrap().cycle, total, "{}", sample.file);
+            // Below 80 columns the count stays and the line goes.
+            app.step_back();
+            let narrow = render(&mut app, 60, 24);
+            assert!(narrow.contains(&format!("cycle {} of {total}", total - 1)) && !narrow.contains('━'), "{narrow}");
+        }
+    }
+
+    /// Wait for a trial that goes on in the background.
+    fn settle(app: &mut App) {
+        for _ in 0..3000 {
+            app.tick();
+            if app.longer_trial.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the trial never came back");
+    }
+
+    #[test]
+    fn an_endless_program_starts_at_once_and_shows_no_total() {
+        let mut app = ready_app();
+        app.source = "loop:\naddi t0, t0, 1\nj loop\n".into();
+        let start = std::time::Instant::now();
+        app.assemble();
+        let first = render(&mut app, 80, 24);
+        let took = start.elapsed();
+        println!("endless program ready in {took:?}");
+        assert!(took < std::time::Duration::from_millis(200), "{took:?}");
+        assert!(first.contains("            ready\n"), "{first}");
+        settle(&mut app);
+        app.step(5);
+        let screen = render(&mut app, 80, 24);
+        assert!(app.trial.total.is_none() && screen.contains("cycle 5\n"), "{screen}");
+        assert!(!screen.contains('━'), "{screen}");
+    }
+
+    #[test]
+    fn a_long_program_gets_its_total_in_the_background() {
+        let mut app = ready_app();
+        app.source = "li t0, 3000\nloop:\naddi t0, t0, -1\nbne t0, zero, loop\n".into();
+        app.assemble();
+        assert!(app.trial.total.is_none());
+        settle(&mut app);
+        let total = app.trial.total.unwrap();
+        type_line(&mut app, "/finish");
+        assert_eq!((app.halted(), app.snap.as_ref().unwrap().cycle), (true, total));
+    }
+
+    #[test]
+    fn escape_closes_every_popup_and_changes_nothing() {
+        for line in POPUPS {
+            let mut app = ready_app();
+            app.step(3);
+            let speed = app.speed;
+            let before = render(&mut app, 80, 24);
+            type_line(&mut app, line);
+            let open = render(&mut app, 80, 24);
+            let keys = if line == "/examples" { "  ↑ ↓ choose   Enter open   Tab language   Esc close" } else { "  ↑ ↓ choose   Enter confirm   Esc close" };
+            assert!(app.popup().is_some() && open.ends_with(keys), "{open}");
+            assert!(!open.contains("Pipeline") && !open.contains("Type an instruction"), "{open}");
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Esc);
+            assert!(app.popup().is_none());
+            assert_eq!(render(&mut app, 80, 24), before, "{line}");
+            assert!(app.speed == speed && app.prefs.theme == Theme::Auto);
+        }
+        let mut app = sample_app(true);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.gate == Gate::Done && app.file_name == "add-forward.s");
+        assert_eq!(app.snap.as_ref().unwrap().cycle, 0);
+    }
+
+    #[test]
+    fn the_start_choices_lead_somewhere() {
+        let mut app = sample_app(true);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.popup(), Some(Popup::New));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.popup(), Some(Popup::Files));
+        assert!(render(&mut app, 80, 24).contains("There are no programs in this folder."));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.popup(), Some(Popup::Start), "back to the first question");
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Enter);
+        let commands = render(&mut app, 80, 24);
+        assert!(commands.contains(" Commands ") && commands.contains("❯ /examples"), "{commands}");
+    }
+
+    #[test]
+    fn open_lists_the_programs_in_the_folder_and_scrolls() {
+        let folder = std::env::temp_dir().join(format!("riscvsim-open-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for i in 0..14 {
+            std::fs::write(folder.join(format!("p{i:02}.s")), format!("li a0, {i}\n")).unwrap();
+        }
+        std::fs::write(folder.join("notes.txt"), "not a program").unwrap();
+        let mut app = ready_app();
+        app.working_dir = folder.display().to_string();
+        type_line(&mut app, "/open");
+        // 14 files and "Type a path", 10 at a time.
+        let top = render(&mut app, 92, 29);
+        assert!(top.contains("❯ p00.s") && top.contains(" 5 more ─╯") && !top.contains("notes.txt"), "{top}");
+        for _ in 0..11 {
+            press(&mut app, KeyCode::Down);
+        }
+        let middle = render(&mut app, 92, 29);
+        assert!(middle.contains(" 2 more ─╮") && middle.contains("❯ p11.s") && middle.contains(" 3 more ─╯"), "{middle}");
+        press(&mut app, KeyCode::Enter);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(app.popup().is_none() && app.file_name == "p11.s" && app.source == "li a0, 11\n");
+    }
+
+    #[test]
+    fn speed_and_theme_popups_choose() {
+        let mut app = ready_app();
+        type_line(&mut app, "/speed");
+        assert!(render(&mut app, 80, 24).contains("❯ Normal"), "the usual one is first");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.speed, Speed::Fast);
+        type_line(&mut app, "/theme");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.prefs.theme == Theme::Light && app.light());
+        type_line(&mut app, "/theme dark");
+        app.saw_background(Some(true));
+        assert!(!app.light(), "a chosen theme wins over the terminal");
+        type_line(&mut app, "/theme auto");
+        assert!(app.light() && app.ask_background, "auto asks the terminal again");
+        type_line(&mut app, "/theme purple");
+        assert_eq!((app.prefs.theme, app.popup()), (Theme::Auto, Some(Popup::Theme)), "the choices, not an error");
+    }
+
+    #[test]
+    fn the_marked_rows_are_filled_across_the_panel() {
+        let mut app = ready_app();
+        app.step(5);
+        let buf = cells(&mut app, 80, 24);
+        let row = dark(ROW);
+        let filled = |y: u16, from: u16, to: u16| (from..to).all(|x| buf[(x, y)].bg == row);
+        // Line 4 on the left, and t0, which just changed, on the right.
+        assert!(filled(9, 2, 40) && filled(6, 43, 78), "{}", render(&mut app, 80, 24));
+        assert_eq!(buf[(44, 5)].bg, dark(theme::LABEL), "the open tab is a filled label");
+        // Execute is a filled block over a darker one.
+        assert_eq!((buf[(32, 14)].bg, buf[(32, 15)].bg), (dark(GREEN), row));
+        app.load_sample(1);
+        app.step(7);
+        let buf = cells(&mut app, 80, 24);
+        assert_eq!((buf[(32, 14)].bg, buf[(32, 15)].bg), (dark(theme::YELLOW), dark(theme::YELLOW_ROW)));
+        assert_eq!(buf[(2, 18)].bg, dark(theme::YELLOW), "the sentence's edge");
+    }
+
+    /// The sum program as the design has it, without a comment line.
+    const SUM: &str = "int main() {\n    int sum = 0;\n    for (int i = 1; i <= 5; i++) {\n        sum += i;\n    }\n    return sum;\n}\n";
+    const GCD: &str = "li   a0, 48\nli   a1, 18\nloop:\nbeqz a1, done\nrem  t0, a0, a1\nmv   a0, a1\nmv   a1, t0\nj    loop\ndone:\necall\n";
+
+    fn program(lang: Lang, name: &str, source: &str) -> App {
+        let mut app = ready_app();
+        app.lang = lang;
+        app.file_name = name.into();
+        app.source = source.into();
+        app.clear_source_state();
+        app.assemble();
+        app
+    }
+
+    fn cycle(app: &App) -> u64 {
+        app.snap.as_ref().unwrap().cycle
+    }
+
+    #[test]
+    fn the_sum_program_steps_as_designed() {
+        let mut app = program(Lang::C, "sum.c", SUM);
+        assert_eq!((app.trial.total, app.listing.len()), (Some(119), 30));
+        app.step(56);
+        assert_eq!(app.current_line(), Some((4, false)));
+        assert_eq!(app.variables, [("sum".to_string(), 3), ("i".to_string(), 3)]);
+        let screen = render(&mut app, 92, 29);
+        assert!(screen.contains("❯  4          sum += i;") && screen.contains("❯ add   t0, t0, t1"), "{screen}");
+        assert!(screen.contains("add works out 3 + 3 for line 4. It gets t1 = 3 straight from the lw ahead of it."), "{screen}");
+        assert!(screen.contains("    sum 3     i 3\n") && screen.contains("Enter next line   → one cycle"), "{screen}");
+        // Both marked rows are filled.
+        let buf = cells(&mut app, 92, 29);
+        let rows: Vec<&str> = screen.lines().collect();
+        let left = rows.iter().position(|l| l.contains("❯  4")).unwrap() as u16;
+        let right = rows.iter().position(|l| l.contains("❯ add")).unwrap() as u16;
+        assert_eq!((buf[(40, left)].bg, buf[(80, right)].bg), (dark(ROW), dark(ROW)));
+        crate::snapshots::check("tui.design.c-step.92x29", &screen);
+        for (w, h) in [(60, 24), (80, 24)] {
+            crate::snapshots::check(&format!("tui.c.step.{w}x{h}"), &render(&mut app, w, h));
+        }
+        // Memory opens on the stack, where the variables are.
+        app.view = View::Memory;
+        let memory = render(&mut app, 92, 40);
+        assert_eq!(memory.lines().filter(|l| l.contains("0x7fff") && l.trim_end_matches([' ', '│']).ends_with("  3")).count(), 2, "{memory}");
+        app.view = View::Code(Lang::Asm);
+        app.finish();
+        let done = render(&mut app, 92, 29);
+        assert_eq!(cycle(&app), 119);
+        for needle in [
+            "╭─ Registers ─ RISC-V ─ Memory ─",
+            "a0    0 → 15   the answer",
+            "The answer is 15.  94 instructions ran in 119 cycles.",
+            "It waited 11 cycles for memory and guessed 5 branches wrong.",
+            "Next: /to cpp to see it in C++, or /examples for another program",
+            "Enter start over   Space replay   Tab next view   / commands",
+        ] {
+            assert!(done.contains(needle), "{needle}\n{done}");
+        }
+        crate::snapshots::check("tui.design.c-done.92x29", &done);
+        press(&mut app, KeyCode::Left);
+        assert_eq!(app.view, View::Code(Lang::Asm), "going back shows the code again");
+    }
+
+    #[test]
+    fn enter_moves_to_the_next_line_of_c_and_right_moves_a_cycle() {
+        let mut app = program(Lang::C, "sum.c", SUM);
+        let mut lines = Vec::new();
+        while !app.halted() {
+            press(&mut app, KeyCode::Enter);
+            lines.push(app.current_line().map(|(line, _)| line));
+        }
+        // Setup, five times round, and out.
+        let round = [Some(4), Some(3)];
+        let want: Vec<_> = [Some(1), Some(2), Some(3)].into_iter().chain(round.repeat(5)).chain([Some(6), None]).collect();
+        assert_eq!(lines, want);
+        app.restart();
+        press(&mut app, KeyCode::Right);
+        assert_eq!(cycle(&app), 1);
+        // One line that never ends does not hold the screen.
+        let mut stuck = program(Lang::C, "stuck.c", "int main() {\n    while (1) { }\n    return 0;\n}\n");
+        for _ in 0..3 {
+            press(&mut stuck, KeyCode::Enter);
+        }
+        assert!(stuck.notice.as_ref().unwrap().0.contains("still running after 10,000 cycles"));
+    }
+
+    #[test]
+    fn rust_steps_by_line_and_shows_its_variables() {
+        let source = "fn main() {\n    let mut sum = 0;\n    for i in 1..=5 {\n        sum += i;\n    }\n    println!(\"{}\", sum);\n}\n";
+        let mut app = program(Lang::Rust, "sum.rs", source);
+        let mut lines = Vec::new();
+        let mut seen = Vec::new();
+        while !app.halted() {
+            press(&mut app, KeyCode::Enter);
+            lines.extend(app.current_line().map(|(line, _)| line));
+            seen.extend(app.variables.iter().map(|(name, value)| format!("{name} {value}")));
+            if app.current_line().map(|(line, _)| line) == Some(4) && seen.len() < 6 {
+                let screen = render(&mut app, 92, 29);
+                for needle in ["❯  4          sum += i;", "Enter next line", "→ one cycle", "sum 0     i 1"] {
+                    assert!(screen.contains(needle), "{needle}\n{screen}");
+                }
+                // Marked: the Rust line, its RISC-V line, and the input.
+                assert_eq!(screen.matches('❯').count(), 3, "{screen}");
+            }
+        }
+        lines.dedup();
+        assert!(lines.starts_with(&[1, 2, 3, 4, 3, 4]) && lines.contains(&6), "{lines:?}");
+        assert!(seen.contains(&"sum 15".to_string()) && seen.contains(&"i 5".to_string()), "{seen:?}");
+        // A run can pause on a line of Rust too.
+        app.restart();
+        type_line(&mut app, "/break 4");
+        assert!(app.breakpoints.contains(&4), "{:?}", app.notice);
+    }
+
+    #[test]
+    fn cpp_with_pointers_is_shown_but_not_used() {
+        let source = "void up(int *n) {\n    *n = *n + 1;\n}\n\nint main() {\n    int a = 1;\n    up(&a);\n    return a;\n}\n";
+        let says = "This C++ does what your C does. It is for reading and copying, because riscvsim cannot run pointers in C++ yet.";
+        let mut app = program(Lang::C, "up.c", source);
+        type_line(&mut app, "/to cpp");
+        assert_eq!((app.popup(), app.view), (None, View::Code(Lang::Cpp)));
+        let screen = flat(&render(&mut app, 92, 29));
+        assert!(screen.contains(says) && !screen.contains("can't become"), "{screen}");
+        type_line(&mut app, "/use");
+        assert_eq!(app.notice.as_ref().unwrap().0, says);
+        assert_eq!((app.lang, app.file_name.as_str(), app.source.as_str()), (Lang::C, "up.c", source));
+        // Refused for good: the popup and the mark are about line 2.
+        let mut app = program(Lang::C, "max.c", "// The first one.\nint max(int *a, int n) { return a[0]; }\nint main() {\n    int v[2] = {4, 5};\n    return max(v, 2);\n}\n");
+        type_line(&mut app, "/to rust");
+        let screen = render(&mut app, 92, 29);
+        assert_eq!(app.popup(), Some(Popup::Refused), "{screen}");
+        for needle in ["Line 2 uses a pointer", "❯ Edit line 2", "❯  2  int max(int *a, int n)"] {
+            assert!(screen.contains(needle), "{needle}\n{screen}");
+        }
+    }
+
+    #[test]
+    fn variables_belong_to_the_running_call() {
+        let mut app = ready_app();
+        app.load_example(6, None);
+        let mut seen = Vec::new();
+        while !app.halted() {
+            app.step(1);
+            let now = app.variables.clone();
+            if !now.is_empty() && seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+        let n: Vec<i64> = seen.iter().map(|vars| vars[0].1).collect();
+        assert!(seen.iter().all(|vars| vars.len() == 1 && vars[0].0 == "n"));
+        assert_eq!(n, [5, 4, 3, 2, 1, 2, 3, 4, 5], "down into the calls and back");
+        // Going back gives the same values as going forward did.
+        for at in [90, 60, 30] {
+            app.restart();
+            app.step(at);
+            let there = (app.variables.clone(), render(&mut app, 92, 29));
+            app.step(40);
+            for _ in 0..40 {
+                press(&mut app, KeyCode::Left);
+            }
+            assert_eq!((app.variables.clone(), render(&mut app, 92, 29)), there);
+        }
+    }
+
+    #[test]
+    fn every_example_gives_its_answer_in_every_language_it_offers() {
+        println!("example | language | answer | cycles");
+        for (at, example) in EXAMPLES.iter().enumerate() {
+            assert!(example.langs.contains(&example.lang));
+            let built = crate::tui::code::build(example.lang, example.source, example.xlen).unwrap();
+            for lang in Lang::ALL {
+                // Offered exactly when it translates and the answer survives.
+                let works = lang == example.lang
+                    || crate::tui::code::translate(example.lang, lang, example.source, &built)
+                        .is_ok_and(|done| done.verdict == crate::tui::code::Verdict::Same);
+                assert_eq!(example.langs.contains(&lang), works, "{} in {}", example.title, lang.name());
+                if !works {
+                    continue;
+                }
+                let mut app = ready_app();
+                app.load_example(at, Some(lang));
+                assert_eq!((app.lang, app.file_name.as_str()), (lang, format!("{}.{}", example.stem, lang.ending()).as_str()));
+                let total = app.trial.total.unwrap_or_else(|| panic!("{} {}: {:?}", example.title, lang.name(), app.errors));
+                app.finish();
+                assert!(app.halted() && cycle(&app) == total);
+                let reg = app.answer.unwrap() as usize;
+                let answer = app.snap.as_ref().unwrap().registers[reg] as u32 as i32;
+                assert_eq!(i64::from(answer), example.answer, "{} in {}", example.title, lang.name());
+                println!("{} | {} | {answer} | {total}", example.title, lang.name());
+            }
+            if example.lang == Lang::C {
+                assert!(example.source.lines().count() < 30);
+                // Hello says what it does by itself, so it has no comment.
+                let comments = usize::from(example.stem != "hello");
+                assert_eq!(example.source.lines().filter(|l| l.contains("//")).count(), comments);
+                assert_eq!(example.source.starts_with("// "), comments == 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_program_says_why_and_the_screen_still_works() {
+        let mut app = program(Lang::C, "price.c", "int main() {\n    int count = 3;\n    float price = 1.5;\n    return count;\n}\n");
+        let screen = render(&mut app, 92, 29);
+        assert!(screen.contains("❯  3      float price = 1.5;") && screen.contains("line 3 is not supported"), "{screen}");
+        assert!(screen.contains("Line 3: Numbers with a decimal point are not supported. Use int instead."), "{screen}");
+        assert!(screen.contains("Nothing to show yet.") && !screen.contains("Pipeline"), "{screen}");
+        let buf = cells(&mut app, 92, 29);
+        let y = screen.lines().position(|l| l.contains("❯  3")).unwrap() as u16;
+        assert_eq!(buf[(40, y)].bg, dark(theme::RED_ROW));
+        crate::snapshots::check("tui.design.refused-program.92x29", &screen);
+        for code in [KeyCode::Enter, KeyCode::Right, KeyCode::Left, KeyCode::Char(' '), KeyCode::Tab, KeyCode::BackTab] {
+            press(&mut app, code);
+            render(&mut app, 92, 29);
+        }
+        for line in ["/to rust", "/use", "/undo", "/finish", "/restart", "/memory", "/log"] {
+            type_line(&mut app, line);
+            render(&mut app, 80, 24);
+        }
+        type_line(&mut app, "/examples sum");
+        app.step(5);
+        assert_eq!(cycle(&app), 5);
+    }
+
+    #[test]
+    fn a_refused_translation_offers_what_works() {
+        let unset = "int main() {\n    int sum = 5;\n    int list[3];\n    list[0] = sum;\n    return list[0];\n}\n";
+        let mut app = program(Lang::C, "sum.c", unset);
+        type_line(&mut app, "/to rust");
+        assert_eq!(app.popup(), Some(Popup::Refused));
+        let screen = render(&mut app, 92, 29);
+        for needle in [
+            " This program can't become Rust yet ",
+            "Line 3 has a variable or a list that may have no value yet. Rust needs one first.",
+            "❯ Edit line 3",
+            "See it in C++ instead",
+            " │   li    t0, 5 ",
+            "Stay in C",
+            "❯  3      int list[3];",
+            "            line 3\n",
+        ] {
+            assert!(screen.contains(needle), "{needle}\n{screen}");
+        }
+        assert!(!screen.contains("in RISC-V instead"), "{screen}");
+        crate::snapshots::check("tui.design.refused.92x29", &screen);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.writing && app.editor.cursor() == (3, 0) && app.source == unset);
+        press(&mut app, KeyCode::Esc);
+        type_line(&mut app, "/to rust");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.view, View::Code(Lang::Cpp));
+        assert!(render(&mut app, 92, 29).contains("Same result. This C++ does what your C does."));
+        type_line(&mut app, "/to rust");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.popup().is_none() && app.refused.is_none() && app.view == View::Code(Lang::Cpp));
+        // Making the change it suggests really works.
+        let mut fixed = program(Lang::C, "sum.c", &unset.replace("list[3]", "list[3] = {0}"));
+        type_line(&mut fixed, "/to rust");
+        assert_eq!(fixed.view, View::Code(Lang::Rust));
+    }
+
+    #[test]
+    fn to_c_then_use_keeps_the_answer_and_undo_returns() {
+        let mut app = program(Lang::Asm, "gcd.s", GCD);
+        type_line(&mut app, "/to c");
+        let screen = render(&mut app, 92, 29);
+        assert!(screen.contains("╭─ C ─ Registers ─ Memory ─") && screen.contains("           t0 = a0 % a1;"), "{screen}");
+        assert!(screen.contains("Same result. This C does what your RISC-V does. Type /use to edit and run it."), "{screen}");
+        assert!(screen.contains("            ready\n") && !screen.contains("Pipeline"), "{screen}");
+        crate::snapshots::check("tui.design.to-c.92x29", &screen);
+        type_line(&mut app, "/use");
+        assert_eq!((app.lang, app.file_name.as_str(), app.view), (Lang::C, "gcd.c", View::Code(Lang::Asm)));
+        app.finish();
+        let answer = |app: &App| app.snap.as_ref().unwrap().registers[10];
+        assert_eq!(answer(&app), 6);
+        type_line(&mut app, "/undo");
+        assert_eq!((app.lang, app.file_name.as_str(), app.source.as_str()), (Lang::Asm, "gcd.s", GCD));
+        app.finish();
+        assert_eq!(answer(&app), 6);
+        type_line(&mut app, "/undo");
+        assert_eq!(app.notice.as_ref().unwrap().0, "There is nothing to undo.");
+        // C++ and Rust go through C.
+        type_line(&mut app, "/to rust");
+        assert_eq!(app.view, View::Code(Lang::Rust));
+        assert_eq!(app.views(), [View::Registers, View::Memory, View::Code(Lang::C), View::Code(Lang::Rust)]);
+        type_line(&mut app, "/use");
+        app.finish();
+        assert_eq!((app.lang, answer(&app)), (Lang::Rust, 6));
+    }
+
+    #[test]
+    fn a_translation_that_loses_the_answer_says_so() {
+        // The C of this example leaves its result in a variable.
+        let mut app = ready_app();
+        type_line(&mut app, "/to c");
+        let screen = flat(&render(&mut app, 92, 29));
+        assert!(screen.contains("it returns 0, not your program's answer"), "{screen}");
+        app.load_sample(4);
+        type_line(&mut app, "/to c");
+        assert!(flat(&render(&mut app, 92, 29)).contains("This C is for reading."));
+        type_line(&mut app, "/use");
+        assert!(app.lang == Lang::Asm && app.notice.as_ref().unwrap().1 == "err");
+    }
+
+    #[test]
+    fn examples_open_by_name_and_in_the_chosen_language() {
+        let mut app = sample_app(true);
+        type_line(&mut app, "/examples");
+        let list = render(&mut app, 92, 29);
+        crate::snapshots::check("tui.design.example-list.92x29", &list);
+        assert!(list.contains("            riscvsim\n") && list.contains("❯ Hello "), "{list}");
+        assert!(list.contains("Programs open in  C   C++   Rust   RISC-V  "), "{list}");
+        press(&mut app, KeyCode::Up);
+        let list = render(&mut app, 92, 29);
+        assert!(list.contains("❯ Add up a list") && list.contains("Programs open in  C   RISC-V  "), "only what works:\n{list}");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        assert!(render(&mut app, 92, 29).contains("Programs open in  C   C++   Rust   RISC-V  "));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((app.lang, app.file_name.as_str(), app.gate), (Lang::Rust, "factorial.rs", Gate::Done));
+        for (typed, file) in [("factorial", "factorial.c"), ("binary", "binary-search.c"), ("Bubble sort", "bubble-sort.c"), ("load-use", "load-use.s")] {
+            type_line(&mut app, &format!("/examples {typed}"));
+            assert_eq!(app.file_name, file);
+        }
+        type_line(&mut app, "/examples factoral");
+        assert!(app.notice.as_ref().unwrap().0.contains("Did you mean /examples factorial?"));
+        assert_eq!(app.file_name, "load-use.s");
+    }
+
+    #[test]
+    fn files_open_in_the_language_of_their_ending() {
+        let folder = std::env::temp_dir().join(format!("riscvsim-langs-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let rust = "fn main() -> i32 {\n    return 7;\n}\n";
+        let wide = "int main() {\n    long long big = 5000000000;\n    return (int)(big / 1000000000);\n}\n";
+        let files = [("a.c", SUM), ("b.cpp", SUM), ("c.cc", SUM), ("d.rs", rust), ("e.s", GCD), ("f.c", wide), ("g.txt", "no")];
+        for (name, source) in files {
+            std::fs::write(folder.join(name), source).unwrap();
+        }
+        let mut app = ready_app();
+        app.working_dir = folder.display().to_string();
+        type_line(&mut app, "/open");
+        let list = render(&mut app, 92, 29);
+        assert!(["a.c", "b.cpp", "c.cc", "d.rs", "e.s", "f.c"].iter().all(|f| list.contains(f)) && !list.contains("g.txt"), "{list}");
+        press(&mut app, KeyCode::Esc);
+        for (name, lang, answer) in [("a.c", Lang::C, 15), ("b.cpp", Lang::Cpp, 15), ("c.cc", Lang::Cpp, 15), ("d.rs", Lang::Rust, 7), ("f.c", Lang::C, 5), ("e.s", Lang::Asm, 6)] {
+            type_line(&mut app, &format!("/open {}", folder.join(name).display()));
+            assert_eq!(app.lang, lang);
+            assert_eq!(app.xlen, if name == "f.c" { 64 } else { 32 }, "{name}");
+            assert_eq!(render(&mut app, 92, 29).contains("C on 64-bit RISC-V, "), name == "f.c");
+            app.finish();
+            assert_eq!(app.snap.as_ref().unwrap().registers[10], answer, "{name}");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_pause_on_a_line_of_c_happens_once_each_time_round() {
+        let mut app = program(Lang::C, "sum.c", SUM);
+        type_line(&mut app, "/break 4");
+        let mut pauses = 0;
+        while !app.halted() {
+            app.finish();
+            pauses += u32::from(!app.halted());
+        }
+        assert_eq!(pauses, 5);
+        type_line(&mut app, "/break 5");
+        assert_eq!(app.notice.as_ref().unwrap().1, "err", "a closing brace holds no instruction");
+    }
+
+    #[test]
+    fn a_spelling_suggestion_ends_once() {
+        let app = program(Lang::Asm, "typo.s", "adi t0, t0, 1\n");
+        assert_eq!(app.sentence().1, "Line 1: unknown instruction 'adi': did you mean 'addi'?");
+    }
+
+    /// The four screens the design was drawn at.
+    #[test]
+    fn design_screens() {
+        let mut app = sample_app(true);
+        crate::snapshots::check("tui.design.start.92x29", &render(&mut app, 92, 29));
+        app.dismiss_welcome();
+        app.step(5);
+        crate::snapshots::check("tui.design.step.92x29", &render(&mut app, 92, 29));
+        key(&mut app, '/');
+        crate::snapshots::check("tui.design.commands.92x29", &render(&mut app, 92, 29));
+        press(&mut app, KeyCode::Enter);
+        crate::snapshots::check("tui.design.examples.92x29", &render(&mut app, 92, 29));
+        press(&mut app, KeyCode::Esc);
+        app.load_sample(1);
+        app.step(7);
+        crate::snapshots::check("tui.design.wait.80x24", &render(&mut app, 80, 24));
+    }
+
+    /// The start screen fits inside the smallest window, whatever it says.
+    #[test]
+    fn the_start_screen_fits_at_supported_sizes() {
+        for (width, height) in [(60, 20), (80, 24), (150, 44)] {
+            let mut app = sample_app(true);
+            let text = render(&mut app, width, height);
+            let row = |needle: &str| text.lines().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle}\n{text}"));
+            assert!(row("version") < row("How it works"));
+            assert!(row("Write back") < row("Every instruction") && row("five steps.") < row("Step through an example"), "{text}");
+            assert!(row("Browse all commands") < row("Enter confirm"), "{text}");
+            // Typing brings the input line back.
+            key(&mut app, '/');
+            let typing = render(&mut app, width, height);
+            assert!(typing.lines().nth(height as usize - 3).unwrap().starts_with("  ❯ /"), "{typing}");
         }
     }
 
@@ -1988,13 +2566,11 @@ mod tests {
     fn ready_app() -> App {
         let mut app = sample_app(true);
         app.dismiss_welcome();
-        app.tour = None;
-        app.prompt_active = false;
         app
     }
 
     fn key(app: &mut App, c: char) {
-        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
         app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
 
@@ -2007,34 +2583,41 @@ mod tests {
     }
 
     #[test]
-    fn pane_snapshots_at_80x24_and_120x40() {
+    fn views_at_80x24_and_120x40() {
         for (w, h) in [(80u16, 24u16), (120, 40)] {
             let mut app = ready_app();
-            for _ in 0..4 {
-                app.step(1, true);
-            }
-            let pipe = render(&mut app, w, h);
-            // source pane: the executing line is marked
-            assert!(pipe.contains("▶"), "{pipe}");
-            // pipeline pane: the shared why line sits under the stages
-            assert!(pipe.contains("› addi x6 needs x5 from addi x5"), "why line missing at {w}x{h}:\n{pipe}");
-            // footer shows the speed
-            assert!(pipe.lines().last().unwrap().contains("speed 10 cyc/s") || w < 100, "{pipe}");
-            save(&format!("pane.pipeline.{w}x{h}"), &pipe);
-
-            key(&mut app, 't');
+            app.step(4);
             let regs = render(&mut app, w, h);
-            assert!(regs.contains("x1") && regs.contains("ra"), "registers pane:\n{regs}");
-            save(&format!("pane.registers.{w}x{h}"), &regs);
-            key(&mut app, 'h');
-            let dec = render(&mut app, w, h);
-            assert_ne!(dec, regs, "h toggles hex and decimal");
-            save(&format!("pane.registers-dec.{w}x{h}"), &dec);
-            key(&mut app, 'g');
+            // The line in Execute is marked, and the sentence names values.
+            assert!(regs.contains("❯  3  addi t1, t0, 3"), "{regs}");
+            assert!(flat(&regs).contains("addi works out 5 + 3. t0 comes straight from the instruction ahead"), "{regs}");
+            save(&format!("view.registers.{w}x{h}"), &regs);
+            app.step(1);
+            assert!(render(&mut app, w, h).contains("t0    0 → 5"), "a new value shows the old one too");
+
+            press(&mut app, KeyCode::Tab);
             let mem = render(&mut app, w, h);
-            save(&format!("pane.memory.{w}x{h}"), &mem);
-            for line in pipe.lines().chain(regs.lines()) {
-                assert!(text_width(&line) <= w as usize);
+            assert!(app.view == View::Memory && mem.contains("0x10000000  0"), "{mem}");
+            save(&format!("view.memory.{w}x{h}"), &mem);
+            type_line(&mut app, "/memory stack");
+            assert!(render(&mut app, w, h).contains("0x7fffff80"));
+            press(&mut app, KeyCode::Tab);
+            assert_eq!(app.view, View::Code(Lang::C));
+            press(&mut app, KeyCode::Tab);
+            assert_eq!(app.view, View::Registers);
+            press(&mut app, KeyCode::BackTab);
+            assert_eq!(app.view, View::Code(Lang::C), "Shift+Tab goes back");
+            press(&mut app, KeyCode::Tab);
+            type_line(&mut app, "/hex");
+            let hex = render(&mut app, w, h);
+            assert!(hex.contains("0x00000005"), "{hex}");
+
+            type_line(&mut app, "/log");
+            let log = render(&mut app, w, h);
+            assert!(log.contains("Log") && log.contains("addi t0, zero, 5  t0: 0 → 5"), "{log}");
+            save(&format!("view.log.{w}x{h}"), &log);
+            for line in regs.lines().chain(mem.lines()).chain(log.lines()) {
+                assert!(text_width(line) <= w as usize);
             }
         }
     }
@@ -2042,72 +2625,104 @@ mod tests {
     #[test]
     fn breakpoints_toggle_and_pause_a_run() {
         let mut app = ready_app();
-        // Select line 4 (add x3, x2, x1) and set a breakpoint.
-        for _ in 0..3 {
-            key(&mut app, 'j');
-        }
-        assert_eq!(app.src_sel, Some(4));
-        key(&mut app, 'b');
+        type_line(&mut app, "/break 4");
         assert!(app.breakpoints.contains(&4));
         let shot = render(&mut app, 80, 24);
         assert!(shot.contains("●"), "breakpoint mark:\n{shot}");
         save("breakpoint.80x24", &shot);
-        // Run at full speed: it must stop before fetching line 4.
-        key(&mut app, 'f');
+        // Both ways to run stop before fetching line 4.
+        type_line(&mut app, "/finish");
+        assert!(!app.halted());
+        assert!(app.notice.as_ref().unwrap().0.contains("before line 4"));
+        let stopped = app.snap.as_ref().unwrap().cycle;
+        type_line(&mut app, "/restart");
+        assert!(app.breakpoints.contains(&4), "a restart keeps it");
         app.toggle_run();
         for _ in 0..10 {
             app.tick();
+            if app.running {
+                std::thread::sleep(std::time::Duration::from_millis(520));
+            }
         }
         assert!(!app.running, "the run paused at the breakpoint");
-        assert!(!app.halted());
-        assert!(app.status.0.contains("breakpoint on line 4"), "{}", app.status.0);
+        assert_eq!(app.snap.as_ref().unwrap().cycle, stopped);
         // Toggle off again.
-        key(&mut app, 'b');
+        type_line(&mut app, "/break 4");
         assert!(app.breakpoints.is_empty());
-        // A comment line cannot hold a breakpoint.
-        key(&mut app, 'k');
-        key(&mut app, 'k');
-        key(&mut app, 'k');
-        key(&mut app, 'b');
-        assert!(app.breakpoints.is_empty());
-        assert_eq!(app.status.1, "err");
+        // A comment line, or no line at all, cannot hold a breakpoint.
+        for bad in ["/break 1", "/break 99"] {
+            type_line(&mut app, bad);
+            assert!(app.breakpoints.is_empty());
+            assert_eq!(app.notice.as_ref().unwrap().1, "err", "{bad}");
+        }
+        // Without a line there is a list of those that can.
+        type_line(&mut app, "/break");
+        assert!(render(&mut app, 80, 24).contains("❯ Line 2    addi t0, zero, 5"));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.breakpoints.contains(&3) && app.popup().is_none());
     }
 
     #[test]
-    fn speed_keys_and_fast_mode() {
+    fn speed_command_and_finish() {
         let mut app = ready_app();
-        let start = app.speed_idx;
-        key(&mut app, '+');
-        assert_eq!(app.speed_idx, start + 1);
-        key(&mut app, '-');
-        key(&mut app, '-');
-        assert_eq!(app.speed_idx, start - 1);
-        key(&mut app, 'f');
-        assert!(matches!(app.speed(), crate::tui::app::Speed::Max));
-        assert!(render(&mut app, 120, 40).contains("MAX"), "the speed control shows fast mode");
-        key(&mut app, 'f');
-        assert_eq!(app.speed_idx, start - 1, "f again returns to the previous speed");
+        assert_eq!((app.speed, app.speed.cycles_per_second()), (Speed::Normal, 2));
+        type_line(&mut app, "/speed slow");
+        assert_eq!((app.speed, app.speed.cycles_per_second()), (Speed::Slow, 1));
+        type_line(&mut app, "/speed fast");
+        assert_eq!((app.speed, app.speed.cycles_per_second()), (Speed::Fast, 10));
+        type_line(&mut app, "/speed warp");
+        assert_eq!(app.speed, Speed::Fast, "an unknown speed changes nothing");
+        assert!(render(&mut app, 80, 24).contains("It is fast now."));
+        type_line(&mut app, "/finish");
+        assert!(app.halted() && !app.running);
+        // A program that never ends pauses instead of hanging the screen.
+        app.source = "loop:\nj loop\n".into();
+        app.assemble();
+        type_line(&mut app, "/finish");
+        assert!(!app.halted() && !app.running);
+        assert!(app.notice.as_ref().unwrap().0.contains("Still running"));
     }
 
     #[test]
-    fn help_overlay_lists_every_key() {
-        for (w, h) in [(80u16, 24u16), (120, 40)] {
+    fn help_lists_every_key() {
+        for (w, h) in [(60u16, 20u16), (80, 24), (120, 40)] {
             let mut app = ready_app();
             key(&mut app, '?');
             let shot = render(&mut app, w, h);
-            for needle in ["space", "run / pause", "breakpoint", "fast mode", "+ / -", "quit"] {
-                assert!(shot.contains(needle), "{needle} missing at {w}x{h}:\n{shot}");
+            for needle in ["Enter", "one cycle", "play or pause", "next view", "Shift+Tab", "/", "?", "Esc", "Ctrl+S", "Ctrl+Z", "Ctrl+Y", "Ctrl+C"]
+                .into_iter()
+                .map(String::from)
+                .chain(COMMANDS.iter().chain(MORE).map(|c| format!("/{}", c.name)))
+            {
+                assert!(shot.contains(&needle), "{needle} missing at {w}x{h}:\n{shot}");
             }
             save(&format!("help.{w}x{h}"), &shot);
-            key(&mut app, 'x');
+            // The page itself, not only its first rows.
+            assert!(shot.contains(" Keys ") && shot.contains("Type / for /examples"), "{shot}");
+            assert!(shot.contains("Ctrl+U") && shot.contains("Ctrl+W"), "{shot}");
+            assert!(flat(&shot).contains("To select text, hold Fn in Terminal, Option in iTerm2, or Shift in most others."), "{shot}");
+            press(&mut app, KeyCode::Enter);
             assert!(!app.help_open, "any key closes help");
+            assert_eq!(app.snap.as_ref().unwrap().cycle, 0, "and only closes it");
         }
+    }
+
+    #[test]
+    fn the_keys_page_as_designed() {
+        let mut app = ready_app();
+        app.step(5);
+        key(&mut app, '?');
+        crate::snapshots::check("tui.design.keys.92x29", &render(&mut app, 92, 29));
+        let small = render(&mut app, 80, 24);
+        crate::snapshots::check("tui.design.keys.80x24", &small);
+        assert!(small.starts_with("            add-forward.s"), "the program's name stays in sight:\n{small}");
     }
 
     #[test]
     fn redraw_is_fast() {
         let mut app = ready_app();
-        app.step(4, true);
+        app.step(4);
         let mut t = Terminal::new(TestBackend::new(120, 40)).unwrap();
         let start = std::time::Instant::now();
         let frames = 200;
@@ -2120,24 +2735,347 @@ mod tests {
     }
 
     fn type_line(app: &mut App, text: &str) {
-        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        app.prompt_active = true;
+        app.command_input.clear();
         for c in text.chars() {
-            app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            key(app, c);
         }
-        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        press(app, KeyCode::Enter);
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
+        app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn advertised_start_keys_work_before_the_first_command() {
+        for action in [KeyCode::Enter, KeyCode::Right, KeyCode::Tab, KeyCode::Char(' '), KeyCode::Char('?'), KeyCode::Char('/'), KeyCode::Char('q')] {
+            let mut app = sample_app(true);
+            press(&mut app, action);
+            let cycle = app.snap.as_ref().unwrap().cycle;
+            match action {
+                KeyCode::Enter => assert!(app.gate == Gate::Done && cycle == 0 && app.file_name == "add-forward.s"),
+                KeyCode::Tab => assert_eq!(app.view, View::Memory),
+                KeyCode::Right => assert_eq!(cycle, 1),
+                KeyCode::Char(' ') => assert!(app.running),
+                KeyCode::Char('?') => assert!(app.help_open),
+                KeyCode::Char('/') => assert!(render(&mut app, 80, 24).contains("/examples")),
+                KeyCode::Char('q') => assert!(!app.quit && app.command_input == "q"),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn letters_on_an_empty_line_go_into_the_input_and_run_nothing() {
+        for c in ('a'..='z').chain('A'..='Z').chain("+-[]=_0123456789".chars()) {
+            let mut app = ready_app();
+            app.step(2);
+            key(&mut app, c);
+            assert_eq!(app.command_input, c.to_string());
+            assert_eq!(app.snap.as_ref().unwrap().cycle, 2);
+            assert!(!app.running && !app.quit && app.popup().is_none() && !app.reg_hex && !app.help_open);
+            assert!(app.view == View::Registers && app.speed == Speed::Normal && app.breakpoints.is_empty());
+        }
+    }
+
+    #[test]
+    fn enter_moves_exactly_one_cycle_and_left_undoes_it() {
+        let mut app = ready_app();
+        let mut seen = vec![render(&mut app, 80, 24)];
+        for cycle in 1..=7 {
+            press(&mut app, if cycle % 2 == 0 { KeyCode::Right } else { KeyCode::Enter });
+            assert_eq!(app.snap.as_ref().unwrap().cycle, cycle);
+            seen.push(render(&mut app, 80, 24));
+        }
+        assert!(app.halted());
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.snap.as_ref().unwrap().cycle, 7, "nothing is left to run");
+        for cycle in (0..7).rev() {
+            press(&mut app, KeyCode::Left);
+            assert_eq!(app.snap.as_ref().unwrap().cycle, cycle);
+            assert_eq!(render(&mut app, 80, 24), seen[cycle as usize]);
+        }
+        app.step(7);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(render(&mut app, 80, 24), seen[0], "at the end Enter starts over");
+    }
+
+    #[test]
+    fn the_first_two_examples_end_where_the_lessons_say() {
+        let mut app = ready_app();
+        app.step(100);
+        let snap = app.snap.as_ref().unwrap();
+        assert_eq!((snap.cycle, snap.registers[7]), (7, 13));
+        let text = render(&mut app, 80, 24);
+        assert!(text.contains("            Done\n") && text.contains("cycle 7 of 7") && flat(&text).contains("t2 is 13. 3 instructions ran in 7 cycles, with no waiting."), "{text}");
+        assert!(text.contains(" Result ") && text.contains("Next: /to c to see it in C, or /examples for another program"), "{text}");
+        crate::snapshots::check("tui.done.80x24", &text);
+
+        app.load_sample(1);
+        let mut waits = Vec::new();
+        while !app.halted() {
+            app.step(1);
+            let cycle = app.snap.as_ref().unwrap().cycle;
+            if app.current_line().is_some_and(|(_, waiting)| waiting) {
+                waits.push(cycle);
+                let text = render(&mut app, 80, 24);
+                assert!(text.contains("cycle 7 of 10") && text.contains("line 9, waiting"), "{text}");
+                assert!(text.contains("add waits one cycle. It needs t1, and lw is still reading it from memory."), "{text}");
+            }
+        }
+        assert_eq!(waits, [7]);
+        let snap = app.snap.as_ref().unwrap();
+        assert_eq!((snap.cycle, snap.stats.stalls), (10, 1));
+        assert!(app.sentence().1.ends_with("ran in 10 cycles, with one wait."));
+        assert!(render(&mut app, 80, 24).contains("add waited for t1 while lw read it from memory."));
+    }
+
+    #[test]
+    fn the_sentence_is_never_empty_and_uses_the_programs_names() {
+        for sample in SAMPLES {
+            let named = !sample.source.contains("x5");
+            let mut app = ready_app();
+            app.xlen = sample.xlen;
+            app.source = sample.source.into();
+            app.assemble();
+            loop {
+                let (_, text) = app.sentence();
+                let cycle = app.snap.as_ref().unwrap().cycle;
+                println!("{} {cycle}: {text}", sample.file);
+                assert!(!text.trim().is_empty() && text.ends_with('.'), "{} {cycle}: {text}", sample.file);
+                assert!(wrap(&text, 58).len() <= 2, "{} {cycle}: too long for two lines: {text}", sample.file);
+                let numbered = text.split(|c: char| !c.is_alphanumeric()).any(|w| {
+                    w.strip_prefix('x').is_some_and(|n| n.parse::<u8>().is_ok())
+                });
+                assert!(!(named && numbered), "{} {cycle}: {text}", sample.file);
+                let screen = render(&mut app, 80, 24);
+                assert!(flat(&screen).contains(&text), "{cycle}:\n{screen}");
+                if app.halted() {
+                    break;
+                }
+                app.step(1);
+            }
+        }
+    }
+
+    #[test]
+    fn command_picker_filters_scrolls_and_cancels_without_changing_the_program() {
+        for (width, height) in [(60, 20), (80, 24), (120, 40)] {
+            let mut app = ready_app();
+            let original = app.source.clone();
+            key(&mut app, '/');
+            let menu = render(&mut app, width, height);
+            save(&format!("picker.{width}x{height}"), &menu);
+            assert!(menu.contains("/examples") && menu.contains("Esc close"), "{menu}");
+            assert!(menu.lines().all(|line| text_width(line) <= width as usize));
+            press(&mut app, KeyCode::Up);
+            assert!(render(&mut app, width, height).contains("❯ /keys"));
+            key(&mut app, 'o');
+            let filtered = render(&mut app, width, height);
+            assert!(filtered.contains("/open") && !filtered.contains("/examples"));
+            press(&mut app, KeyCode::Tab);
+            assert_eq!(app.command_input, "/open ");
+            assert!(render(&mut app, width, height).contains("path to a file"));
+            for c in "very-long-directory/".repeat(8).chars().chain("日本語.s".chars()) {
+                key(&mut app, c);
+            }
+            assert!(render(&mut app, width, height).contains("日本語.s"));
+            press(&mut app, KeyCode::Esc);
+            assert!(app.command_input.is_empty());
+            assert_eq!(app.source, original);
+            assert_eq!(app.snap.unwrap().cycle, 0);
+        }
+    }
+
+    #[test]
+    fn old_command_names_work_but_are_not_listed() {
+        use crate::tui::commands::OLD_NAMES;
+        assert!(COMMANDS.iter().chain(MORE).all(|c| !OLD_NAMES.contains(&c.name)));
+        let listed: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
+        assert_eq!(listed, ["examples", "new", "open", "to", "finish", "restart", "speed", "keys"]);
+        let mut app = ready_app();
+        type_line(&mut app, "/step");
+        assert_eq!(app.snap.as_ref().unwrap().cycle, 1);
+        type_line(&mut app, "/back");
+        assert_eq!(app.snap.as_ref().unwrap().cycle, 0);
+        type_line(&mut app, "/log");
+        type_line(&mut app, "/regs");
+        assert_eq!(app.view, View::Registers);
+        type_line(&mut app, "/run");
+        assert!(app.running);
+        type_line(&mut app, "/reset");
+        assert!(!app.running && app.snap.as_ref().unwrap().cycle == 0);
+        type_line(&mut app, "/demo 2");
+        assert!(app.running && app.file_name == "load-use.s");
+        type_line(&mut app, "/tour");
+        assert!(app.gate == Gate::Welcome && app.file_name == "add-forward.s");
+        type_line(&mut app, "/exit");
+        assert!(app.quit);
+    }
+
+    #[test]
+    fn selected_commands_and_history_have_separate_arrow_controls() {
+        let mut app = ready_app();
+        key(&mut app, '/');
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.popup(), Some(Popup::Examples));
+        press(&mut app, KeyCode::Down);
+        let examples = render(&mut app, 80, 20);
+        assert!(examples.contains("❯ Sum 1 to 5") && examples.contains("Enter open"));
+        assert!(examples.contains("a loop") && !examples.contains("Enter step"));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.file_name, "sum.c");
+        assert!(!app.running);
+        type_line(&mut app, "/step");
+        assert_eq!(app.snap.as_ref().unwrap().cycle, 1);
+        type_line(&mut app, "/back");
+        assert_eq!(app.snap.as_ref().unwrap().cycle, 0);
+        type_line(&mut app, "/regs");
+        assert!(app.view == View::Registers);
+        type_line(&mut app, "/run");
+        assert!(app.running);
+        key(&mut app, '/');
+        assert!(!app.running);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.command_input, "/run");
+        assert!(app.suggestions().is_empty());
+    }
+
+    #[test]
+    fn command_clicks_apply_only_to_the_visible_selection() {
+        use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let mut app = sample_app(true);
+        key(&mut app, '/');
+        render(&mut app, 80, 24);
+        let row = app
+            .hits
+            .iter()
+            .find(|h| h.act == Act::Command(0))
+            .unwrap()
+            .rect;
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            app.on_mouse(MouseEvent {
+                kind,
+                column: row.x,
+                row: row.y,
+                modifiers: KeyModifiers::NONE,
+            });
+        }
+        assert_eq!(app.popup(), Some(Popup::Examples));
+        assert!(app.command_input.is_empty());
+        assert!(!app.running);
+    }
+
+    #[test]
+    fn open_preserves_spaces_and_leaves_the_machine_ready_for_stepping() {
+        let mut app = ready_app();
+        let file = std::env::temp_dir().join(format!("riscvsim  wide  {}.s", std::process::id()));
+        std::fs::write(&file, "# xlen=64\nli a0, 1\nslli a0, a0, 40\n").unwrap();
+        app.breakpoints.insert(2);
+        type_line(&mut app, &format!("/open {}", file.display()));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(app.xlen, 64);
+        assert!(app.breakpoints.is_empty());
+        assert!(!app.running && app.assembled());
+        assert_eq!(app.snap.as_ref().unwrap().cycle, 0);
+        app.step(20);
+        assert_eq!(app.snap.as_ref().unwrap().registers[10], 1 << 40);
+        let finished = render(&mut app, 60, 20);
+        assert!(
+            finished.contains("replay") && finished.contains("Done"),
+            "{finished}"
+        );
+        // The file is gone, so play again says so; a sample replays.
+        key(&mut app, ' ');
+        assert!(app.notice.as_ref().unwrap().0.starts_with("Could not read"));
+        app.load_sample(4);
+        app.step(20);
+        key(&mut app, ' ');
+        assert!(app.running);
+        assert_eq!(app.snap.as_ref().unwrap().cycle, 0);
+        assert!(render(&mut app, 60, 20).contains("pause"));
+    }
+
+    #[test]
+    fn stepping_back_undoes_the_visible_result_and_replay_does_not_duplicate_it() {
+        let mut app = ready_app();
+        app.step(20);
+        assert!(app.sentence().1.contains("t2 is 13"));
+        let completions = |app: &App| {
+            app.log
+                .iter()
+                .filter(|l| l.text.contains("program complete"))
+                .count()
+        };
+        assert_eq!(completions(&app), 1);
+        app.step_back();
+        assert_eq!(completions(&app), 0);
+        app.step(1);
+        assert_eq!(completions(&app), 1);
+        app.restart();
+        assert_eq!(completions(&app), 0);
+        assert!(app.log.iter().all(|l| l.kind != "instr"));
+    }
+
+    #[test]
+    fn small_windows_can_show_every_register_without_truncating_values() {
+        for (width, height) in [(60, 20), (80, 24), (120, 40)] {
+            for mut app in [ready_app(), rv64_app(false)] {
+                app.source = (1..32).map(|i| format!("li x{i}, -1\n")).collect();
+                app.assemble();
+                app.step(100);
+                type_line(&mut app, "/hex");
+                let value = crate::run::hex(if app.xlen == 32 { u32::MAX as u64 } else { u64::MAX }, app.xlen);
+                let mut pages = render(&mut app, width, height);
+                assert!(pages.contains("x31") && pages.contains(&value), "the last write is in sight:\n{pages}");
+                for code in [KeyCode::PageUp, KeyCode::PageDown] {
+                    for _ in 0..32 {
+                        press(&mut app, code);
+                        pages.push_str(&render(&mut app, width, height));
+                    }
+                }
+                for i in 1..31 {
+                    let label = format!("{:<6}{value}", format!("x{i}"));
+                    // The answer, x10, is shown as a change instead.
+                    let changed = pages.lines().any(|l| l.contains("x10 ") && l.contains(&format!("→ {value}")));
+                    assert!(pages.contains(&label) || (i == 10 && changed), "missing {label} at {width}x{height}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn paging_the_log_does_not_move_memory_or_change_execution() {
+        let mut app = ready_app();
+        app.load_sample(3);
+        app.step(100);
+        type_line(&mut app, "/log");
+        let before = render(&mut app, 80, 24);
+        let address = app.mem_addr;
+        let cycle = app.snap.as_ref().unwrap().cycle;
+        press(&mut app, KeyCode::PageUp);
+        assert_ne!(render(&mut app, 80, 24), before);
+        press(&mut app, KeyCode::PageDown);
+        assert_eq!(render(&mut app, 80, 24), before);
+        assert_eq!(app.mem_addr, address);
+        assert_eq!(app.snap.as_ref().unwrap().cycle, cycle);
     }
 
     #[test]
     fn session_suggests_commands_and_keeps_history() {
-        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
         let mut app = ready_app();
         type_line(&mut app, "/srve");
         let last = app.log.last().unwrap().text.clone();
-        assert_eq!(last, "there is no /srve. Did you mean /serve? (/help lists them all)");
+        assert_eq!(last, "Unknown command /srve. Did you mean /serve?");
         type_line(&mut app, "/help");
-        assert!(app.log.iter().any(|l| l.text.contains("/demo 2")), "help has examples");
-        app.prompt_active = true;
+        assert!(app.help_open);
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
         assert_eq!(app.command_input, "/help");
         app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
@@ -2146,6 +3084,743 @@ mod tests {
         assert_eq!(app.command_input, "/help");
         app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         assert_eq!(app.command_input, "");
+    }
+
+    // -- writing, saving and pasting -----------------------------------
+
+    fn ctrl(app: &mut App, c: char) {
+        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
+        app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    }
+
+    fn write(app: &mut App, text: &str) {
+        for c in text.chars() {
+            if c == '\n' { press(app, KeyCode::Enter) } else { key(app, c) }
+        }
+    }
+
+    fn register(app: &App, reg: usize) -> u64 {
+        app.snap.as_ref().unwrap().registers[reg]
+    }
+
+    /// A folder of its own for a test that saves.
+    fn folder(name: &str) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("riscvsim-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    const GCD_C: &str = "int main() {\n    int a = 48;\n    int b = 18;\n    while (b != 0) {\n        int t = b;\n        b = a % b;\n        a = t;\n    }\n    return a;\n}\n";
+    const RUST: &str = "fn main() -> i32 {\n    let mut total = 0;\n    for i in 1..6 {\n        total += i;\n    }\n    return total;\n}\n";
+    const CPP: &str = "int main() {\n    auto a = 21;\n    bool twice = true;\n    if (twice) {\n        a = a * 2;\n    }\n    return a;\n}\n";
+
+    #[test]
+    fn pasted_programs_open_in_their_language_and_run() {
+        for (source, lang, answer) in [(GCD_C, Lang::C, 6), (CPP, Lang::Cpp, 42), (RUST, Lang::Rust, 15), (GCD, Lang::Asm, 6)] {
+            // At the first question, with it answered, and over a menu.
+            for at in 0..3 {
+                let mut app = if at == 0 { sample_app(true) } else { ready_app() };
+                if at == 2 {
+                    key(&mut app, '/');
+                }
+                app.on_paste(&source.replace('\n', "\r\n").replace("    ", "\t"));
+                assert_eq!((app.lang, app.source.as_str(), app.gate), (lang, source, Gate::Done));
+                let said = format!("This looks like {0}, so it opened as {0}. Type /language to change that.", lang.name());
+                assert_eq!(app.notice.as_ref().unwrap().0, said);
+                assert!(flat(&render(&mut app, 80, 24)).contains(&said));
+                app.finish();
+                assert_eq!(register(&app, 10), answer, "{}", lang.name());
+            }
+        }
+        // The other language, with the same text.
+        let mut app = ready_app();
+        app.on_paste(GCD_C);
+        type_line(&mut app, "/language cpp");
+        assert_eq!((app.lang, app.source.as_str(), app.file_name.as_str()), (Lang::Cpp, GCD_C, "pasted.cpp"));
+        // One line goes into the input.
+        let mut app = ready_app();
+        app.on_paste("addi t0, zero, 5\n");
+        assert_eq!((app.command_input.as_str(), app.file_name.as_str()), ("addi t0, zero, 5", "add-forward.s"));
+        // A program with a mistake is kept, and says what is wrong.
+        app.on_paste("int main() {\n    float x = 1;\n    return 0;\n}");
+        assert!(app.notice.as_ref().unwrap().0.contains("opened as C. Type /language to change that. Line 2: Numbers"), "{:?}", app.notice);
+    }
+
+    #[test]
+    fn a_pasted_program_takes_the_place_of_the_starter() {
+        let mut app = ready_app();
+        type_line(&mut app, "/new c");
+        app.on_paste(GCD_C);
+        assert!(app.writing && app.source == GCD_C, "{}", app.source);
+        ctrl(&mut app, 'z');
+        assert_eq!(app.source, crate::tui::code::starter(Lang::C));
+        app.on_paste("int c = 1;\nint d = 2;");
+        assert!(app.source.contains("int a = 5;int c = 1;\nint d = 2;\n    int b"), "a piece is put in: {}", app.source);
+        type_line(&mut app, "");
+        let mut app = ready_app();
+        type_line(&mut app, "/new c");
+        app.on_paste(RUST);
+        assert!(app.lang == Lang::Rust && app.source == RUST, "it says it is Rust instead");
+    }
+
+    #[test]
+    fn a_new_program_starts_from_one_that_works() {
+        for (word, lang) in [("c", Lang::C), ("cpp", Lang::Cpp), ("rust", Lang::Rust), ("asm", Lang::Asm)] {
+            let mut app = ready_app();
+            type_line(&mut app, &format!("/new {word}"));
+            assert!(app.writing && app.lang == lang && app.errors.is_empty() && !app.unsaved());
+            assert_eq!(app.views().len(), 3, "{word}: {:?}", app.views());
+            press(&mut app, KeyCode::Esc);
+            assert!(!app.writing && cycle(&app) == 0);
+            app.finish();
+            assert_eq!(app.snap.as_ref().unwrap().printed.trim_end(), "8", "{word} prints its answer");
+        }
+        let mut app = sample_app(true);
+        type_line(&mut app, "/new");
+        let popup = render(&mut app, 92, 29);
+        crate::snapshots::check("tui.design.new.92x29", &popup);
+        assert!(popup.contains("❯ C         the easiest one to compare with RISC-V") && !popup.contains("How it works"), "{popup}");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.writing && app.lang == Lang::Rust && app.gate == Gate::Done);
+    }
+
+    #[test]
+    fn a_broken_line_keeps_the_last_good_right_side_until_it_is_fixed() {
+        let mut app = program(Lang::C, "gcd.c", GCD_C);
+        type_line(&mut app, "/edit 6");
+        press(&mut app, KeyCode::End);
+        let good = render(&mut app, 92, 29);
+        crate::snapshots::check("tui.design.writing.92x29", &good);
+        for needle in ["─ editing ─╮", "            Writing\n", "❯  6          b = a % b;", "╭─ RISC-V ─ C++ ─ Rust ─", "rem   t0, t0, t1", "  ❯   Press Esc to come back here", "  Esc done   Tab next view   Ctrl+S save"] {
+            assert!(good.contains(needle), "{needle}\n{good}");
+        }
+        assert!(good.contains("It works. The right side shows line 6 in RISC-V, and changes as you type."));
+        press(&mut app, KeyCode::Backspace);
+        assert!(app.errors.is_empty(), "nothing is checked while keys are coming");
+        std::thread::sleep(std::time::Duration::from_millis(310));
+        app.tick();
+        let cursor = app.editor.cursor();
+        let broken = render(&mut app, 92, 29);
+        crate::snapshots::check("tui.design.writing-error.92x29", &broken);
+        assert_eq!(app.errors[0].0, 6, "{:?}", app.errors);
+        assert!(broken.contains("    Line 6: ") && broken.contains("rem   t0, t0, t1"), "{broken}");
+        let buf = cells(&mut app, 92, 29);
+        let y = broken.lines().position(|l| l.contains("rem   t0")).unwrap() as u16;
+        assert_eq!(buf[(52, y)].fg, dark(SOFT), "the right side goes soft");
+        // Moving the cursor meanwhile changes nothing on the right.
+        press(&mut app, KeyCode::Up);
+        assert!(render(&mut app, 92, 29).contains("rem   t0, t0, t1"));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.editor.cursor(), cursor);
+        key(&mut app, ';');
+        app.check();
+        assert!(app.errors.is_empty() && app.source == GCD_C);
+        assert_eq!(render(&mut app, 92, 29), good);
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.writing && cycle(&app) == 0 && app.view == View::Code(Lang::Asm));
+        app.finish();
+        assert_eq!(register(&app, 10), 6);
+    }
+
+    #[test]
+    fn writing_and_undoing_returns_to_the_starting_text() {
+        let mut app = program(Lang::C, "gcd.c", GCD_C);
+        type_line(&mut app, "/edit 8");
+        press(&mut app, KeyCode::End);
+        write(&mut app, "\nif (a > 1) {\na = a + 1;");
+        assert!(app.source.contains("    }\n    if (a > 1) {\n        a = a + 1;\n    return a;"), "{}", app.source);
+        app.on_paste("\n\tint z;\nint y;");
+        assert!(app.unsaved());
+        for _ in 0..60 {
+            ctrl(&mut app, 'z');
+        }
+        assert!(app.source == GCD_C && !app.unsaved());
+        for _ in 0..60 {
+            ctrl(&mut app, 'y');
+        }
+        assert!(app.source.contains("int y;"));
+        // Afterwards /undo takes back the whole visit.
+        press(&mut app, KeyCode::Esc);
+        type_line(&mut app, "/undo");
+        assert_eq!(app.source, GCD_C);
+    }
+
+    #[test]
+    fn a_click_puts_the_cursor_in_the_program() {
+        use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let mut app = program(Lang::C, "gcd.c", GCD_C);
+        let screen = render(&mut app, 92, 29);
+        let row = screen.lines().position(|l| l.contains("int b = 18;")).unwrap();
+        let column = screen.lines().nth(row).unwrap().chars().position(|c| c == 'b').unwrap();
+        app.on_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: column as u16, row: row as u16, modifiers: KeyModifiers::NONE });
+        assert!(app.writing);
+        assert_eq!(app.editor.cursor(), (3, 8));
+        let buf = cells(&mut app, 92, 29);
+        assert!(buf[(column as u16, row as u16)].modifier.contains(Modifier::REVERSED), "the cursor is drawn there");
+        assert_eq!(buf[(1, 6)].fg, dark(SOFT), "the panel is bright");
+        assert_eq!(buf[(1, 25)].fg, dark(LINE), "and the input's rule is not");
+        // A line longer than the panel slides to keep the cursor in sight.
+        write(&mut app, &"long ".repeat(20));
+        assert!(render(&mut app, 92, 29).contains("long long b = 18") || render(&mut app, 92, 29).contains("long long"));
+        for (w, h) in [(60, 20), (80, 24), (120, 40)] {
+            render(&mut app, w, h);
+        }
+    }
+
+    #[test]
+    fn typed_instructions_add_up() {
+        // From the first screen they start a program of their own.
+        let mut app = sample_app(true);
+        for line in ["addi t0, zero, 5", "addi t1, zero, 20", "add t2, t0, t1"] {
+            type_line(&mut app, line);
+        }
+        assert_eq!((app.file_name.as_str(), register(&app, 7)), ("scratch.s", 25));
+        assert_eq!(app.source, "addi t0, zero, 5\naddi t1, zero, 20\nadd t2, t0, t1\n");
+        // With a program open they go on from its registers.
+        let mut app = ready_app();
+        app.finish();
+        type_line(&mut app, "addi t2, t2, 100");
+        assert!(app.source.starts_with(SAMPLES[0].source) && register(&app, 7) == 113, "{}", app.source);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.source.ends_with("addi t2, t2, 100\n"), "starting over keeps it");
+        type_line(&mut app, "/undo");
+        assert_eq!(app.source, SAMPLES[0].source);
+        // Data at the end of a program, and one that never ends.
+        let mut app = program(Lang::Asm, "data.s", ".text\nla t0, x\nlw t1, 0(t0)\n.data\nx: .word 7\n");
+        type_line(&mut app, "addi t1, t1, 1");
+        assert_eq!(register(&app, 6), 8);
+        let mut app = program(Lang::Asm, "loop.s", "loop:\nj loop\n");
+        type_line(&mut app, "nop");
+        assert!(app.notice.as_ref().unwrap().0.contains("It has not come to line 3 yet.") && !app.halted());
+    }
+
+    #[test]
+    fn typed_instructions_end_with_the_last_register_written() {
+        let mut app = sample_app(true);
+        for line in ["li a0, 3", "addi t0, zero, 5", "addi t1, zero, 20", "add t2, t0, t1"] {
+            type_line(&mut app, line);
+        }
+        assert!(app.sentence().1.starts_with("t2 is 25."), "{}", app.sentence().1);
+        assert!(render(&mut app, 92, 29).contains("t2 is 25."));
+        // Still so after a step back and forward, and after starting over.
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Right);
+        assert!(app.sentence().1.starts_with("t2 is 25."));
+        app.restart();
+        app.finish();
+        assert!(app.sentence().1.starts_with("t2 is 25."));
+        // A program that was opened is about a0, as before.
+        let mut app = program(Lang::Asm, "a.s", "li a0, 3\nli t2, 25\n");
+        app.finish();
+        assert!(app.sentence().1.starts_with("a0 is 3."));
+        type_line(&mut app, "addi t2, t2, 1");
+        assert!(app.sentence().1.starts_with("t2 is 26."));
+    }
+
+    /// The rows filled to show new text, without the frame around them.
+    fn printed_now(app: &mut App) -> Vec<String> {
+        let screen = render(app, 92, 29);
+        assert!(screen.contains(" Output "), "{screen}");
+        match (app.fresh, &app.snap) {
+            (Some((from, _)), Some(snap)) => snap.printed[from..].lines().map(str::to_string).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn printing_opens_the_output_tab_and_says_what_is_printed() {
+        let mut app = ready_app();
+        type_line(&mut app, "/examples hello");
+        assert_eq!((app.file_name.as_str(), app.view), ("hello.c", View::Code(Lang::Asm)));
+        assert!(!app.views().contains(&View::Output), "nothing is printed yet");
+        while app.snap.as_ref().unwrap().printed.is_empty() {
+            app.step(1);
+        }
+        assert_eq!((app.view, printed_now(&mut app)), (View::Output, vec!["Hello!".to_string()]));
+        assert!(app.sentence().1.contains("prints \"Hello!\""), "{}", app.sentence().1);
+        // The step after it has nothing new.
+        app.step(1);
+        assert!(app.fresh.is_none() && app.view == View::Output);
+        while !app.snap.as_ref().unwrap().printed.ends_with("be 21") {
+            app.step(1);
+        }
+        assert_eq!(app.sentence().1, "This ecall prints 21.");
+        while !app.snap.as_ref().unwrap().printed.ends_with(".\n") {
+            app.step(1);
+        }
+        crate::snapshots::check("tui.design.hello-prints.92x29", &render(&mut app, 92, 29));
+        app.finish();
+        let end = render(&mut app, 92, 29);
+        crate::snapshots::check("tui.design.hello-end.92x29", &end);
+        let at = |text: &str| end.rfind(text).unwrap_or_else(|| panic!("{text}:\n{end}"));
+        assert!(at("It printed:") < at("  Hello!") && at("Next year") < at("instructions ran in"), "{end}");
+        assert!(!end.contains("It returned") && !end.contains("The answer is"), "{end}");
+        for (width, height) in [(80, 24), (60, 24)] {
+            let end = render(&mut app, width, height);
+            assert!(end.contains("It printed:") && end.contains("Next year you will be 21."), "{end}");
+        }
+        // Back to the start: nothing is printed, and the first tab is back.
+        while app.can_step_back() {
+            app.step_back();
+        }
+        assert!(cycle(&app) == 0 && app.snap.as_ref().unwrap().printed.is_empty());
+        assert_eq!(app.view, View::Code(Lang::Asm));
+        assert!(!render(&mut app, 92, 29).contains(" Output "));
+    }
+
+    /// Every row of the result, with nothing cut off at its end.
+    #[test]
+    fn a_result_with_many_printed_lines_shows_all_of_itself() {
+        for (count, more) in [(3, None), (4, Some("and 1 more line")), (15, Some("and 12 more lines"))] {
+            let source = format!("#include <stdio.h>\nint main() {{\n    for (int i = 1; i <= {count}; i++) printf(\"line %d\\n\", i);\n    return 6;\n}}\n");
+            let mut app = program(Lang::C, "lines.c", &source);
+            app.finish();
+            let end = render(&mut app, 92, 29);
+            assert!(end.contains("    line 3 ") && end.contains(more.unwrap_or("It printed:")), "{end}");
+            if count == 15 {
+                crate::snapshots::check("tui.result.many-lines.92x29", &end);
+            }
+            for (width, height) in [(92, 29), (120, 40), (80, 24), (60, 24), (60, 20)] {
+                let end = render(&mut app, width, height);
+                let words = flat(&end);
+                for needle in ["It returned 6.", "instructions ran in", "branches wrong.", "Next: /to", "/examples"] {
+                    assert!(words.contains(needle), "{width}x{height} {needle}:\n{end}");
+                }
+                assert!(end.contains("╭─ C ─") && end.contains("╭─ Output ─"), "{end}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_current_line_wraps_when_it_is_too_long() {
+        let long = "    printf(\"one %d two %d three %d four %d five %d\\n\", first, second, first + second, first * second, first - second);";
+        let source = format!("#include <stdio.h>\nint main() {{\n    int first = 12;\n    int second = 30;\n{long}\n{long}\n    return 0;\n}}\n");
+        let mut app = program(Lang::C, "long.c", &source);
+        while app.current_line().map(|(line, _)| line) != Some(5) {
+            app.step(1);
+        }
+        let screen = render(&mut app, 92, 29);
+        crate::snapshots::check("tui.c.long-line.92x29", &screen);
+        let rows: Vec<&str> = screen.lines().collect();
+        let at = rows.iter().position(|l| l.contains("❯  5")).unwrap();
+        let left = |row: usize| rows[row].split('│').nth(1).unwrap().trim_end().to_string();
+        // Three rows for this one, one row for the next.
+        assert!(!left(at).contains('…') && !left(at + 1).contains('…'), "{screen}");
+        assert!(left(at + 3).contains("6      printf(") && left(at + 3).ends_with('…'), "{screen}");
+        let buf = cells(&mut app, 92, 29);
+        for row in 0..3 {
+            assert_eq!(buf[(40, (at + row) as u16)].bg, dark(ROW), "row {row}");
+        }
+        assert_ne!(buf[(40, (at + 3) as u16)].bg, dark(ROW));
+        // A line that fits in three rows is there to its end.
+        let short = "    printf(\"one %d two %d three %d\\n\", first, second, first + second);";
+        let mut app = program(Lang::C, "long.c", &source.replace(long, short));
+        while app.current_line().map(|(line, _)| line) != Some(5) {
+            app.step(1);
+        }
+        let screen = render(&mut app, 92, 29);
+        let left: String = screen.lines().filter_map(|l| l.split('│').nth(1)).collect();
+        assert!(flat(&left).contains("first + second); 6"), "{screen}");
+        // A click on the row after it goes to the next line.
+        let rows: Vec<&str> = screen.lines().collect();
+        let row = rows.iter().position(|l| l.contains("6      printf(")).unwrap() as u16;
+        let click = |kind| MouseEvent { kind, column: 20, row, modifiers: ratatui::crossterm::event::KeyModifiers::NONE };
+        app.on_mouse(click(MouseEventKind::Down(MouseButton::Left)));
+        assert_eq!(app.editor.cursor().0, 6);
+        // Small windows still show the whole line and never panic.
+        for (width, height) in [(60, 20), (60, 24), (80, 24)] {
+            let mut app = program(Lang::C, "long.c", &source);
+            while app.current_line().map(|(line, _)| line) != Some(6) {
+                app.step(1);
+            }
+            assert!(render(&mut app, width, height).contains("❯  6"));
+        }
+    }
+
+    #[test]
+    fn finish_marks_no_printed_line_as_new() {
+        let mut app = ready_app();
+        type_line(&mut app, "/examples hello");
+        while app.snap.as_ref().unwrap().printed.is_empty() {
+            app.step(1);
+        }
+        assert_eq!(printed_now(&mut app), ["Hello!"]);
+        type_line(&mut app, "/finish");
+        assert_eq!((app.view, printed_now(&mut app)), (View::Output, Vec::new()));
+        let screen = render(&mut app, 92, 29);
+        let row = screen.lines().position(|l| l.contains("Next year you will be 21.   ")).unwrap() as u16;
+        let buf = cells(&mut app, 92, 29);
+        assert!((50..90).all(|x| buf[(x, row)].bg != dark(ROW)), "{screen}");
+    }
+
+    #[test]
+    fn output_leaves_a_picked_tab_alone_and_copies() {
+        let mut app = ready_app();
+        type_line(&mut app, "/examples hello");
+        type_line(&mut app, "/registers");
+        app.finish();
+        assert_eq!(app.view, View::Registers, "the user picked it");
+        assert!(app.views().contains(&View::Output) && render(&mut app, 92, 29).contains(" Output "));
+        while app.view != View::Output {
+            press(&mut app, KeyCode::Tab);
+        }
+        assert!(render(&mut app, 92, 29).contains("Hello!"));
+        // Another program starts over.
+        let mut app = program(Lang::C, "six.c", "#include <stdio.h>\nint main() {\n    for (int i = 1; i < 6; i++) printf(\"%d\\n\", i);\n    return 6;\n}\n");
+        app.finish();
+        let end = render(&mut app, 92, 29);
+        assert_eq!(app.view, View::Output);
+        assert!(end.contains("and 2 more lines") && end.contains("It returned 6."), "{end}");
+        // Control characters never reach the terminal.
+        let mut app = program(Lang::Asm, "bell.s", "li a0, 27\nli a7, 11\necall\nli a0, 7\necall\n");
+        app.finish();
+        assert!(render(&mut app, 92, 29).contains("??"));
+    }
+
+    #[test]
+    fn pasted_text_in_no_known_language_asks_which_one_it_is() {
+        const PYTHON: &str = "def add(a, b):\n    return a + b\n\nprint(add(1, 2))";
+        // On the first screen, over a program, and over the starter.
+        for at in 0..3 {
+            let mut app = if at == 0 { sample_app(true) } else { ready_app() };
+            if at == 2 {
+                type_line(&mut app, "/new c");
+            }
+            let before = app.source.clone();
+            app.on_paste(PYTHON);
+            assert_eq!((app.popup(), app.source.as_str()), (Some(Popup::Language), before.as_str()), "{at}");
+            let screen = render(&mut app, 92, 29);
+            if at == 1 {
+                crate::snapshots::check("tui.design.which-language.92x29", &screen);
+            }
+            for name in ["Which language is this?", "❯ C", "C++", "Rust", "RISC-V", "does not look like any of these four"] {
+                assert!(screen.contains(name), "{name}:\n{screen}");
+            }
+            press(&mut app, KeyCode::Esc);
+            assert_eq!((app.popup() == Some(Popup::Language), app.source.as_str()), (false, before.as_str()), "Esc opens nothing");
+            app.on_paste(PYTHON);
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Enter);
+            assert_eq!((app.lang, app.source.as_str(), app.file_name.as_str()), (Lang::Rust, &*format!("{PYTHON}\n"), "pasted.rs"));
+            assert!(app.notice.as_ref().unwrap().0.starts_with("This opened as Rust."), "{:?}", app.notice);
+        }
+    }
+
+    #[test]
+    fn control_u_and_control_w_edit_the_input_line() {
+        let mut app = ready_app();
+        for c in "add t2, t0,  t1".chars() {
+            key(&mut app, c);
+        }
+        for left in ["add t2, t0,  ", "add t2, ", "add ", "", ""] {
+            ctrl(&mut app, 'w');
+            assert_eq!(app.command_input, left);
+        }
+        for c in "/new c".chars() {
+            key(&mut app, c);
+        }
+        ctrl(&mut app, 'u');
+        assert!(app.command_input.is_empty() && app.suggestions().is_empty());
+        // The program being written is not the input line.
+        type_line(&mut app, "/new c");
+        let text = app.editor.text();
+        ctrl(&mut app, 'u');
+        ctrl(&mut app, 'w');
+        assert_eq!(app.editor.text(), text);
+        // A file name is.
+        ctrl(&mut app, 's');
+        ctrl(&mut app, 'u');
+        assert!(app.naming && app.command_input.is_empty());
+    }
+
+    #[test]
+    fn copy_takes_the_program_or_the_open_view() {
+        let mut app = program(Lang::C, "gcd.c", GCD_C);
+        type_line(&mut app, "/copy");
+        assert_eq!((app.copied.as_str(), app.notice.as_ref().unwrap().0.as_str()), (GCD_C, "Copied 10 lines."));
+        type_line(&mut app, "/copy right");
+        assert_eq!(app.copied, app.built.asm);
+        type_line(&mut app, "/to rust");
+        type_line(&mut app, "/copy right");
+        assert!(app.copied.contains("std::process::exit(answer());"), "{}", app.copied);
+        app.finish();
+        type_line(&mut app, "/registers");
+        type_line(&mut app, "/copy right");
+        assert!(app.copied.lines().count() == 32 && app.copied.contains("a0          6\n"), "{}", app.copied);
+        type_line(&mut app, "/memory");
+        render(&mut app, 92, 29);
+        type_line(&mut app, "/copy right");
+        assert!(app.copied.starts_with("0x7f"), "{}", app.copied);
+        type_line(&mut app, "/log");
+        type_line(&mut app, "/copy right");
+        assert!(app.copied.contains("gcd.c"));
+        type_line(&mut app, "/copy up");
+        assert_eq!(app.notice.as_ref().unwrap().1, "err");
+        let mut app = program(Lang::Asm, "one.s", "nop\n");
+        type_line(&mut app, "/copy");
+        assert_eq!(app.notice.as_ref().unwrap().0, "Copied 1 line.");
+    }
+
+    #[test]
+    fn the_mouse_can_be_given_back() {
+        let mut app = ready_app();
+        assert!(app.prefs.mouse);
+        type_line(&mut app, "/mouse off");
+        assert!(!app.prefs.mouse && app.notice.as_ref().unwrap().0.contains("/mouse on"));
+        type_line(&mut app, "/mouse");
+        assert!(render(&mut app, 92, 29).contains("They are off now."));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.prefs.mouse);
+    }
+
+    #[test]
+    fn a_typed_mistake_stays_to_be_fixed() {
+        let mut app = ready_app();
+        let source = app.source.clone();
+        type_line(&mut app, "adi t0, t0, 1");
+        assert_eq!(app.notice.as_ref().unwrap().0, "adi is not an instruction. Did you mean addi?");
+        assert_eq!((app.command_input.as_str(), app.source.as_str()), ("adi t0, t0, 1", source.as_str()));
+        assert!(render(&mut app, 92, 29).contains("adi is not an instruction. Did you mean addi?"));
+        type_line(&mut app, "def t0, t0, 1");
+        assert_eq!(app.notice.as_ref().unwrap().0, "def is not an instruction.");
+        type_line(&mut app, "finish");
+        assert!(app.notice.as_ref().unwrap().0.ends_with("Did you mean /finish?"));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.command_input.is_empty() && app.notice.is_none());
+    }
+
+    #[test]
+    fn an_instruction_leaves_a_c_program_alone() {
+        for lang in [Lang::C, Lang::Cpp, Lang::Rust] {
+            let source = if lang == Lang::Rust { RUST } else { GCD_C };
+            let mut app = program(lang, "mine", source);
+            app.step(20);
+            type_line(&mut app, "addi t0, zero, 5");
+            assert_eq!((app.lang, app.source.as_str(), cycle(&app)), (lang, source, 20));
+            assert!(app.notice.as_ref().unwrap().0.contains("/new asm"));
+        }
+    }
+
+    #[test]
+    fn saving_asks_for_a_name_and_never_writes_over_another_file() {
+        let folder = folder("save");
+        std::fs::write(folder.join("taken.c"), "mine").unwrap();
+        let mut app = ready_app();
+        app.working_dir = folder.display().to_string();
+        type_line(&mut app, "/new c");
+        write(&mut app, " ");
+        ctrl(&mut app, 's');
+        assert!(app.naming && app.command_input == "program.c");
+        let asking = render(&mut app, 92, 29);
+        assert!(asking.contains("a name for the file") && asking.contains("  Enter save   Esc cancel"), "{asking}");
+        type_line(&mut app, "taken");
+        assert_eq!(app.popup(), Some(Popup::Replace));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.naming, "the first choice is another name");
+        type_line(&mut app, "x.rs");
+        assert!(app.naming && app.notice.as_ref().unwrap().0.contains("ends in .c"));
+        type_line(&mut app, "fine");
+        assert!(!app.naming && app.writing && !app.unsaved() && app.file_name == "fine.c");
+        assert_eq!(std::fs::read_to_string(folder.join("fine.c")).unwrap(), app.source);
+        assert_eq!(std::fs::read_to_string(folder.join("taken.c")).unwrap(), "mine");
+        // The next save needs no name, unless the file changed meanwhile.
+        write(&mut app, " ");
+        ctrl(&mut app, 's');
+        assert!(!app.unsaved() && !app.naming);
+        std::fs::write(folder.join("fine.c"), "changed elsewhere").unwrap();
+        write(&mut app, " ");
+        ctrl(&mut app, 's');
+        assert_eq!(app.popup(), Some(Popup::Replace));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(std::fs::read_to_string(folder.join("fine.c")).unwrap(), app.source);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn leaving_with_unsaved_work_asks_first() {
+        let folder = folder("leave");
+        let changed = || {
+            let mut app = program(Lang::C, "gcd.c", GCD_C);
+            app.working_dir = folder.display().to_string();
+            type_line(&mut app, "/edit 1");
+            write(&mut app, " ");
+            app
+        };
+        let mut app = changed();
+        ctrl(&mut app, 'c');
+        let screen = render(&mut app, 92, 29);
+        crate::snapshots::check("tui.design.save.92x29", &screen);
+        assert!(!app.quit && screen.contains("╭─ Save gcd.c before you leave? ─") && !screen.contains("editing"), "{screen}");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.quit && app.writing && app.popup().is_none(), "keep writing");
+        // Also when the writing was over, and with the cursor where it was.
+        app.editor.go_to(4, 3);
+        let at = app.editor.cursor();
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.writing);
+        app.step(6);
+        type_line(&mut app, "/quit");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((app.quit, app.writing, app.editor.cursor()), (false, true, at));
+        ctrl(&mut app, 'c');
+        press(&mut app, KeyCode::Enter);
+        assert!(app.naming && !app.quit);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.quit && folder.join("gcd.c").exists());
+        // Every way to another program asks too, and then goes there.
+        for line in ["/quit", "/examples factorial", "/new rust", "/demo 2", "/tour", "/serve", "/open nowhere.c"] {
+            let mut app = changed();
+            press(&mut app, KeyCode::Esc);
+            let source = app.source.clone();
+            type_line(&mut app, line);
+            assert_eq!((app.popup(), app.source.as_str(), app.quit), (Some(Popup::Save), source.as_str(), false), "{line}");
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Enter);
+            assert!(app.quit || app.source != source || line.starts_with("/open"), "{line}");
+        }
+        let mut app = changed();
+        ctrl(&mut app, 'c');
+        ctrl(&mut app, 'c');
+        assert!(app.quit, "pressed twice, it leaves");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn unsaved_work_survives_closing_the_app() {
+        let folder = folder("copy");
+        let copy = folder.join("riscvsim").join("unsaved-work");
+        let start = || {
+            let s = &SAMPLES[0];
+            let mut app =
+                App::new(None, s.source.into(), s.file.into(), false, Arc::new(Mutex::new(None)), crate::doctor::InstallMethod::Manual);
+            app.copy_path = Some(copy.clone());
+            app.working_dir = folder.display().to_string();
+            app.boot();
+            app
+        };
+        let mut app = start();
+        assert_eq!(app.popup(), Some(Popup::Start), "nothing to offer yet");
+        type_line(&mut app, "/new c");
+        app.on_paste(GCD_C);
+        write(&mut app, "// more");
+        let source = app.source.clone();
+        // Closed without a word: the copy is written on its own.
+        std::thread::sleep(std::time::Duration::from_millis(3050));
+        app.tick();
+        drop(app);
+        for fresh in [true, false] {
+            let mut app = start();
+            assert_eq!(app.popup(), Some(Popup::Unsaved));
+            let screen = render(&mut app, 80, 24);
+            assert!(screen.contains("Open your unsaved work?") && screen.contains("❯ Open it") && screen.contains("Start fresh"), "{screen}");
+            if fresh {
+                press(&mut app, KeyCode::Down);
+            }
+            press(&mut app, KeyCode::Enter);
+            if fresh {
+                assert!(app.popup() == Some(Popup::Start) && copy.exists());
+                continue;
+            }
+            assert_eq!((app.lang, app.source.as_str(), app.unsaved()), (Lang::C, source.as_str(), true));
+            ctrl(&mut app, 's');
+            type_line(&mut app, "kept.c");
+            assert!(!copy.exists(), "saved, so the copy is not needed");
+        }
+        assert_eq!(std::fs::read_to_string(folder.join("kept.c")).unwrap(), source);
+        assert_eq!(start().popup(), Some(Popup::Start));
+        // A file named at the start opens without a question.
+        let last = prefs::Unsaved { name: "old.c".into(), lang: Lang::C, xlen: 32, file: None, source: GCD_C.into() };
+        prefs::keep_copy(&copy, &last).unwrap();
+        let file = folder.join("sum.c");
+        std::fs::write(&file, SUM).unwrap();
+        let named = || {
+            let mut app =
+                App::new(Some(file.clone()), SUM.into(), "sum.c".into(), false, Arc::new(Mutex::new(None)), crate::doctor::InstallMethod::Manual);
+            app.copy_path = Some(copy.clone());
+            app.boot();
+            app
+        };
+        let mut app = named();
+        assert_eq!((app.popup(), app.source.as_str()), (None, SUM));
+        assert!(app.notice.as_ref().unwrap().0.ends_with("You also have unsaved work. Type /unsaved to open it."), "{:?}", app.notice);
+        type_line(&mut app, "/unsaved");
+        assert_eq!((app.lang, app.source.as_str(), app.file_name.as_str(), app.unsaved()), (Lang::C, GCD_C, "old.c", true));
+        // Saving other work does not take the waiting work away.
+        prefs::keep_copy(&copy, &last).unwrap();
+        let mut app = named();
+        type_line(&mut app, "/edit 1");
+        write(&mut app, " ");
+        ctrl(&mut app, 's');
+        assert!(!app.unsaved() && prefs::read_copy(&copy) == Some(last));
+        std::fs::remove_file(&copy).unwrap();
+        type_line(&mut app, "/examples factorial");
+        press(&mut app, KeyCode::Esc);
+        let mut app = ready_app();
+        type_line(&mut app, "/unsaved");
+        assert_eq!(app.notice.as_ref().unwrap().0, "There is no other unsaved work.");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_menu_finds_commands_by_name_and_by_what_they_do() {
+        let find = |typed: &str| crate::tui::commands::matching(typed).iter().map(|c| c.name).collect::<Vec<_>>();
+        assert_eq!(find("").len(), 8);
+        assert_eq!(find("fast"), ["speed"]);
+        assert_eq!(find("answer"), ["finish"]);
+        assert_eq!(find("re")[0], "restart");
+        assert_eq!(find("o")[0], "open");
+        for name in ["back", "theme", "edit", "quit", "save"] {
+            assert!(find(name).is_empty(), "Enter runs /{name} itself");
+        }
+        let mut app = ready_app();
+        for (line, popup) in [("/to", Popup::To), ("/speed", Popup::Speed), ("/new", Popup::New), ("/open", Popup::Files), ("/motion", Popup::Motion), ("/language", Popup::Language), ("/theme", Popup::Theme)] {
+            type_line(&mut app, line);
+            assert_eq!(app.popup(), Some(popup), "{line}");
+            press(&mut app, KeyCode::Esc);
+        }
+    }
+
+    #[test]
+    fn the_result_suggests_a_language_that_is_not_open() {
+        let mut app = program(Lang::C, "gcd.c", GCD_C);
+        app.finish();
+        assert!(render(&mut app, 92, 29).contains("/to cpp to see it in C++"));
+        type_line(&mut app, "/to cpp");
+        let screen = render(&mut app, 92, 29);
+        assert!(screen.contains("/to rust to see it in Rust") && !screen.contains("/to cpp"), "{screen}");
+        type_line(&mut app, "/to rust");
+        let screen = render(&mut app, 92, 29);
+        assert!(screen.contains("Next: /examples for another program") && !screen.contains("/to "), "{screen}");
+    }
+
+    #[test]
+    fn loads_and_stores_name_their_variable_in_c() {
+        let mut app = program(Lang::C, "sum.c", SUM);
+        let mut said = Vec::new();
+        while !app.halted() {
+            app.step(1);
+            said.push(app.sentence().1);
+        }
+        let has = |text: &str| said.iter().any(|s| s.starts_with(text));
+        assert!(has("lw is getting the address of i, so it can read it next."), "{said:?}");
+        assert!(has("sw is getting the address of sum, so it can write it next."), "{said:?}");
+        // A program in RISC-V keeps the address.
+        let mut app = ready_app();
+        app.load_sample(1);
+        let mut said = String::new();
+        while !app.halted() {
+            app.step(1);
+            said += &app.sentence().1;
+        }
+        assert!(said.contains("works out the address to read: 0x10000000."), "{said}");
     }
 
     /// An app on the RV64 sample, as `riscvsim tui --xlen=64` starts it.
@@ -2163,8 +3838,6 @@ mod tests {
         app.xlen = 64;
         app.boot();
         app.dismiss_welcome();
-        app.tour = None;
-        app.prompt_active = false;
         app
     }
 
@@ -2174,45 +3847,38 @@ mod tests {
             let tag = if color { "color" } else { "nocolor" };
             for (w, h) in [(80u16, 24u16), (120, 40)] {
                 let mut app = rv64_app(color);
-                assert!(app.log.iter().any(|l| l.text == "riscvsim tui --xlen=64 wide-values.s"));
+                assert!(app.log.iter().any(|l| l.text.contains("wide-values.s")));
                 // cycle 6: addi x2 writes back, addw is in EX
-                app.step(6, false);
+                app.step(6);
                 let pipe = render(&mut app, w, h);
                 assert!(pipe.contains("addw"), "{pipe}");
                 crate::snapshots::check(&format!("tui.rv64.pipeline.{tag}.{w}x{h}"), &pipe);
-                // run to the end, then the registers tab in hex and decimal
-                app.step(20, false);
-                key(&mut app, 't');
+                // run to the end, then the registers in both number styles
+                app.step(20);
                 let regs = render(&mut app, w, h);
                 assert!(regs.contains("0x0000_0100_0000_0005"), "{regs}");
-                // Five registers are non-zero (sp keeps its start value);
-                // a short window folds the rest behind a note.
-                if h >= 40 {
-                    assert!(regs.contains("0xffff_ffff_ffff_ffff"), "{regs}");
-                } else {
-                    assert!(regs.contains("+2 more; a taller window shows them"), "{regs}");
-                }
+                // Even at 80x24 the full RV64 result must be readable.
+                assert!(regs.contains("x10   0 → -1"), "{regs}");
                 crate::snapshots::check(&format!("tui.rv64.registers.{tag}.{w}x{h}"), &regs);
-                key(&mut app, 'h');
-                let dec = render(&mut app, w, h);
-                assert!(dec.contains("1099511627781") && dec.contains("-1"), "{dec}");
-                crate::snapshots::check(&format!("tui.rv64.registers-dec.{tag}.{w}x{h}"), &dec);
-                for line in pipe.lines().chain(regs.lines()).chain(dec.lines()) {
+                type_line(&mut app, "/hex");
+                let hex = render(&mut app, w, h);
+                assert!(hex.contains("x10   → 0xffff_ffff_ffff_ffff") || hex.contains("x10   0x0000_0000_0000_0000 → 0xffff_ffff_ffff_ffff"), "{hex}");
+                crate::snapshots::check(&format!("tui.rv64.registers-hex.{tag}.{w}x{h}"), &hex);
+                for line in pipe.lines().chain(regs.lines()).chain(hex.lines()) {
                     assert!(text_width(&line) <= w as usize, "{line}");
                 }
             }
         }
     }
 
-    /// RV32 screens are locked: the RV64 work must not change them.
     #[test]
-    fn rv32_screens_unchanged() {
+    fn rv32_screens_at_80x24_and_120x40() {
         for (w, h) in [(80u16, 24u16), (120, 40)] {
             let mut app = ready_app();
-            app.step(4, false);
+            app.step(4);
             crate::snapshots::check(&format!("tui.rv32.pipeline.{w}x{h}"), &render(&mut app, w, h));
-            key(&mut app, 't');
-            crate::snapshots::check(&format!("tui.rv32.registers.{w}x{h}"), &render(&mut app, w, h));
+            press(&mut app, KeyCode::Tab);
+            crate::snapshots::check(&format!("tui.rv32.memory.{w}x{h}"), &render(&mut app, w, h));
         }
     }
 
@@ -2230,10 +3896,8 @@ mod tests {
         app.xlen = sample.xlen;
         app.boot();
         app.dismiss_welcome();
-        app.tour = None;
-        app.prompt_active = false;
         while !app.halted() && !app.snap.as_ref().is_some_and(&want) {
-            app.step(1, true);
+            app.step(1);
         }
         assert!(app.snap.as_ref().is_some_and(&want), "{} never reached the wanted cycle", sample.file);
         app
@@ -2243,7 +3907,7 @@ mod tests {
     fn adaptive_layout_snapshots() {
         use crate::tui::samples::{RV64_SAMPLE, SAMPLES};
         let busy = |s: &crate::machine::Snap| s.stages.iter().all(|st| st.state == StageState::Normal);
-        let stall = |s: &crate::machine::Snap| s.view.stall.is_some();
+        let stall = |s: &crate::machine::Snap| explain::waiting(s);
         let flush = |s: &crate::machine::Snap| !s.view.flushed.is_empty();
         let rv64 = |s: &crate::machine::Snap| s.stages.iter().any(|st| st.state == StageState::Normal && st.name == "EX" && st.text.as_deref().is_some_and(|t| t.starts_with("addw")));
         let color = Caps { color: true, unicode: true };
@@ -2257,12 +3921,19 @@ mod tests {
             ("rv64", &RV64_SAMPLE, &rv64, color),
         ];
         for (name, sample, want, caps) in cases {
-            for (w, h) in [(60u16, 24u16), (80, 24), (100, 30), (120, 40), (160, 40)] {
+            for (w, h) in [(60u16, 24u16), (80, 24), (92, 29), (100, 30), (120, 40), (160, 40)] {
                 let mut app = app_at(sample, caps, want);
                 let text = render(&mut app, w, h);
                 for line in text.lines() {
                     assert!(text_width(&line) <= w as usize, "{name} {w}: {line}");
                 }
+                // Full stage names, and nothing cut off: the footer and the
+                // sentence are whole at every size.
+                for (_, label) in STAGES {
+                    assert!(text.contains(label), "{name} {w}: {label}\n{text}");
+                }
+                assert!(text.contains("/ commands"), "{name} {w}:\n{text}");
+                assert!(flat(&text).contains(&app.sentence().1), "{name} {w}: the whole sentence\n{text}");
                 assert!(!text.contains("needs a bigger window"), "{name} {w}x{h}:\n{text}");
                 if !caps.unicode {
                     assert!(text.is_ascii(), "{name} {w}:\n{text}");
@@ -2273,32 +3944,35 @@ mod tests {
                     let m = crate::explain::mnemonic(st.text.as_deref().unwrap_or(""));
                     assert!(text.contains(m), "{name} {w}: {m} missing\n{text}");
                 }
+                assert_eq!(text.contains("dropped"), name == "flush", "{name} {w}:\n{text}");
                 crate::snapshots::check(&format!("tui.layout.{name}.{w}x{h}"), &text);
             }
         }
     }
 
-    /// The forwarding chip slides with time, so a frame drawn from the
-    /// real clock depends on how fast the machine is: a busy CI runner drew
-    /// the chip further along than the committed snapshot. Frames read the
-    /// time only from `app.clock`, which unit tests freeze.
+    /// The logo makes one pass at launch. A frame reads the time only from
+    /// `app.clock`, which unit tests freeze, so a slow machine draws the
+    /// same frame as a fast one, and nothing moves once the pass is over.
     #[test]
     fn frames_read_time_only_from_the_app_clock() {
-        use crate::tui::app::Clock;
-        let stall = |s: &crate::machine::Snap| s.view.stall.is_some();
-        let mut app = app_at(&SAMPLES[1], Caps { color: true, unicode: true }, stall);
+        let mut app = sample_app(true);
         let Clock::Frozen(start) = app.clock else { panic!("unit tests run on a frozen clock") };
-        let first = render(&mut app, 120, 40);
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        assert_eq!(render(&mut app, 120, 40), first, "real time passing changes nothing");
-        assert!(first.contains("[x5=268435456]"), "{first}");
-        // What a slower runner used to draw: the chip has moved on...
-        app.clock = Clock::Frozen(start + std::time::Duration::from_millis(100));
-        assert_ne!(render(&mut app, 120, 40), first);
-        // ...or already settled into its label.
-        app.clock = Clock::Frozen(start + std::time::Duration::from_secs(1));
-        let settled = render(&mut app, 120, 40);
-        assert!(settled.contains("x5 (EX/MEM)") && !settled.contains("[x5="), "{settled}");
+        let first = mark_colors(&mut app);
+        assert_eq!(first[0], dark(GREEN));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(mark_colors(&mut app), first, "real time passing changes nothing");
+        app.clock = Clock::Frozen(start + std::time::Duration::from_millis(200));
+        assert_eq!(mark_colors(&mut app)[1], dark(GREEN));
+        assert!(app.launching());
+        for ms in [600, 60_000] {
+            app.clock = Clock::Frozen(start + std::time::Duration::from_millis(ms));
+            assert_eq!(mark_colors(&mut app)[3], dark(GREEN));
+            assert!(!app.launching(), "nothing is left to animate");
+        }
+        app.dismiss_welcome();
+        app.step(3);
+        assert!(!app.launching());
+        assert_eq!(app.tick_timeout().as_millis(), 250);
     }
 
     #[test]
@@ -2314,22 +3988,19 @@ mod tests {
     fn narrow_screens_at_60_columns() {
         let (w, h) = (60u16, 24u16);
         let mut shots: Vec<(String, String)> = Vec::new();
-        let mut app = sample_app(true);
-        shots.push(("welcome".into(), render(&mut app, w, h)));
-        app.dismiss_welcome();
-        app.tour = Some(crate::tui::app::Tour { step: 0 });
-        shots.push(("tour-0".into(), render(&mut app, w, h)));
-        app.tour = None;
-        app.prompt_active = false;
+        let mut app = ready_app();
         key(&mut app, '?');
         shots.push(("help".into(), render(&mut app, w, h)));
-        key(&mut app, '?');
-        app.step(4, false);
-        key(&mut app, 't');
+        press(&mut app, KeyCode::Esc);
+        key(&mut app, '/');
+        shots.push(("commands".into(), render(&mut app, w, h)));
+        press(&mut app, KeyCode::Esc);
+        app.step(5);
         shots.push(("registers".into(), render(&mut app, w, h)));
+        press(&mut app, KeyCode::Tab);
+        shots.push(("memory".into(), render(&mut app, w, h)));
         let mut wide = rv64_app(true);
-        wide.step(20, false);
-        key(&mut wide, 't');
+        wide.step(20);
         shots.push(("registers.rv64".into(), render(&mut wide, w, h)));
         for (name, text) in shots {
             for line in text.lines() {

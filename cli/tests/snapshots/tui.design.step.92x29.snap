@@ -1,0 +1,29 @@
+            add-forward.s                                                     cycle 5 of 7
+            RISC-V, 3 instructions                                ━━━━━━━━━━━━━━━━━━━━━━━━
+            line 4
+
+
+ ╭─ RISC-V ───────────────────────────────────╮ ╭─ Registers ─ Memory ─ C ────────────────╮
+ │                                            │ │                                         │
+ │    1  # each add uses the previous result… │ │  t0    0 → 5                            │
+ │    2  addi t0, zero, 5                     │ │  t1    0                                │
+ │    3  addi t1, t0, 3                       │ │  t2    0                                │
+ │ ❯  4  add  t2, t1, t0                      │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ │                                            │ │                                         │
+ ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────────────────────────────────────╮
+ │  Fetch          → Decode         → Execute        → Memory         → Write back        │
+ │  empty            empty            add t2, t1, t0   addi t1, t0, 3   addi t0, zero, 5  │
+ ╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+    add works out 8 + 5. Both numbers come straight from the two instructions ahead, so it
+    does not have to wait.
+
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────────────────
+  Enter step   ← back   Space play   Tab next view   / commands

@@ -3,6 +3,7 @@ use super::hir::{
 };
 use super::identifiers::{identifier_map, IdentifierTarget};
 use super::{
+    printing,
     ArrayInitProvenance, AssignmentProvenance, Expr, Func, IfOrigin, LValue, LoopKind, Stmt,
     TranslateError,
 };
@@ -24,7 +25,7 @@ pub(super) fn validate(hir: &TypedHir) -> Result<(), TranslateError> {
     // The emitter's type walk is the authoritative Rust subset validator.
     // Discarding its text keeps RV32/RV64 compilation on exactly the same
     // accepted-language boundary without duplicating semantic rules.
-    Emitter::new(hir, TargetDialect::C)?.emit().map(|_| ())
+    Emitter { checking: true, ..Emitter::new(hir, TargetDialect::C)? }.emit().map(|_| ())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,6 +49,8 @@ struct Emitter<'a> {
     range_counter: usize,
     loop_depth: usize,
     target: TargetDialect,
+    /// Only checks the program: what cannot be translated still compiles.
+    checking: bool,
 }
 
 impl<'a> Emitter<'a> {
@@ -100,6 +103,7 @@ impl<'a> Emitter<'a> {
             range_counter: 0,
             loop_depth: 0,
             target,
+            checking: false,
         })
     }
 
@@ -115,6 +119,11 @@ impl<'a> Emitter<'a> {
         );
         self.out
             .push_str("// Compilable within the documented integer subset.\n\n");
+        self.out.push_str(match self.target {
+            _ if !printing::prints(&self.hir.ast) => "",
+            TargetDialect::C => "#include <stdio.h>\n\n",
+            TargetDialect::Cpp => "#include <iostream>\n\n",
+        });
         for function in &self.hir.ast.funcs {
             let _ = writeln!(self.out, "{};", self.signature(function));
         }
@@ -144,9 +153,51 @@ impl<'a> Emitter<'a> {
             .join(", ");
         format!(
             "{} {}({parameters})",
-            self.target_type(function.return_type.into()),
+            if self.is_int_main(function) { "int" } else { self.target_type(function.return_type.into()) },
             self.target_name(&function.name)
         )
+    }
+
+    /// A `main` that returns nothing is an `int main()` in C and C++.
+    fn is_int_main(&self, function: &Func) -> bool {
+        function.name == "main" && HirType::from(function.return_type) == HirType::Unit && printing::prints(&self.hir.ast)
+    }
+
+    fn emit_print(&mut self, function: &Func, print: &printing::Print, depth: usize) -> Result<(), TranslateError> {
+        let cpp = self.target == TargetDialect::Cpp;
+        if !self.checking {
+            printing::check_order(print, &self.hir.ast, !cpp)?;
+        }
+        let mut parts = Vec::new();
+        for item in &print.items {
+            parts.push(match item {
+                printing::Item::Text(text) => printing::Part::Text(text.clone()),
+                printing::Item::Value(e, _) => {
+                    let value_type = self.expression_type(function, e)?;
+                    let code = self.expression(function, e)?;
+                    match value_type {
+                        HirType::U32 => printing::Part::Value(code, printing::Shown::Unsigned),
+                        // std::cout would print a small integer as a letter.
+                        _ if value_type.is_small() && cpp => printing::Part::Value(format!("((int){code})"), printing::Shown::Int),
+                        HirType::I32 | HirType::I16 | HirType::U16 | HirType::I8 | HirType::U8 => printing::Part::Value(code, printing::Shown::Int),
+                        HirType::Char => printing::Part::Value(code, printing::Shown::Char),
+                        HirType::Bool => printing::Part::Word(code),
+                        HirType::Unit => return Err(TranslateError::new(print.line, "this function returns nothing, so there is nothing to print")),
+                    }
+                }
+            });
+        }
+        if self.checking {
+            return Ok(());
+        }
+        // A bool is printed by an if of its own, between the other pieces.
+        if parts.len() > 1 && parts.iter().any(|p| matches!(p, printing::Part::Word(_))) {
+            printing::check_order(print, &self.hir.ast, !print.first)?;
+        }
+        for line in printing::c_lines(parts, cpp) {
+            let _ = writeln!(self.out, "{}{line}", "    ".repeat(depth));
+        }
+        Ok(())
     }
 
     fn emit_function(&mut self, function: &Func) -> Result<(), TranslateError> {
@@ -167,9 +218,10 @@ impl<'a> Emitter<'a> {
         let _ = writeln!(self.out, "{} {{", self.signature(function));
         self.emit_statements(function, &function.body, 1)?;
         match (self.target, return_type) {
-            (TargetDialect::C, _) | (_, HirType::I32) => self.out.push_str("    return 0;\n"),
+            _ if self.is_int_main(function) => self.out.push_str("    return 0;\n"),
             (TargetDialect::Cpp, HirType::Bool) => self.out.push_str("    return false;\n"),
             (TargetDialect::Cpp, HirType::Unit) => {}
+            _ => self.out.push_str("    return 0;\n"),
         }
         self.out.push_str("}\n");
         Ok(())
@@ -195,6 +247,7 @@ impl<'a> Emitter<'a> {
     ) -> Result<(), TranslateError> {
         let indent = "    ".repeat(depth);
         match statement {
+            Stmt::Print(print) => self.emit_print(function, print, depth)?,
             Stmt::Decl(name, initial, source, line) => (|| -> Result<(), TranslateError> {
                 let initial = initial.as_ref().ok_or_else(|| {
                     TranslateError::new(*line, "Rust bindings require an initializer")
@@ -209,7 +262,7 @@ impl<'a> Emitter<'a> {
                         "Rust subset bindings support only i32 and bool values, not unit",
                     ));
                 }
-                let actual = self.expression_type(function, initial)?;
+                let actual = self.value_type(function, expected, initial)?;
                 self.require_type(*line, expected, actual, "binding initializer")?;
                 let value = self.expression(function, initial)?;
                 let annotation = self.lookup_binding(function, name, *line)?.annotation;
@@ -226,9 +279,14 @@ impl<'a> Emitter<'a> {
             })()?,
             Stmt::DeclArray(name, size, initial, _, initializer, line) => (|| -> Result<(), TranslateError> {
                 let mut values = Vec::with_capacity(initial.len());
+                let element = self.binding_type(function, name, *line)?;
+                if element.limits().is_none() {
+                    return Err(type_error(*line, &format!("array initializer requires i32, found {}", type_name(element))));
+                }
+                let keyword = self.target_type(element);
                 for value in initial {
-                    let actual = self.expression_type(function, value)?;
-                    self.require_type(*line, HirType::I32, actual, "array initializer")?;
+                    let actual = self.value_type(function, element, value)?;
+                    self.require_type(*line, element, actual, "array initializer")?;
                     values.push(self.expression(function, value)?);
                 }
                 match initializer {
@@ -237,16 +295,16 @@ impl<'a> Emitter<'a> {
                             TranslateError::new(*line, "Rust repeat initializer is empty")
                         })?;
                         let temporary = self.fresh_range_name("repeat");
-                        let _ = writeln!(self.out, "{indent}int {temporary} = {value};");
+                        let _ = writeln!(self.out, "{indent}{keyword} {temporary} = {value};");
                         let repeated = vec![temporary; *size].join(", ");
                         let name = self.target_name(name);
-                        let _ = writeln!(self.out, "{indent}int {name}[{size}] = {{{repeated}}};");
+                        let _ = writeln!(self.out, "{indent}{keyword} {name}[{size}] = {{{repeated}}};");
                     }
                     ArrayInitProvenance::List => {
                         let name = self.target_name(name);
                         let _ = writeln!(
                             self.out,
-                            "{indent}int {name}[{size}] = {{{}}};",
+                            "{indent}{keyword} {name}[{size}] = {{{}}};",
                             values.join(", ")
                         );
                     }
@@ -310,7 +368,8 @@ impl<'a> Emitter<'a> {
                 if source.kind == LoopKind::RustRange =>
             {
                 let (iterator, start, line) = range_start(initial)?;
-                let end = range_end(condition, &iterator)?;
+                let (end, inclusive) = range_end(condition, iterator)?;
+                let end_value = end;
                 self.require_type(
                     line,
                     HirType::I32,
@@ -330,10 +389,21 @@ impl<'a> Emitter<'a> {
                 let end = self.expression(function, end)?;
                 let _ = writeln!(self.out, "{indent}int {start_name} = {start};");
                 let _ = writeln!(self.out, "{indent}int {end_name} = {end};");
-                let _ = writeln!(
-                    self.out,
-                    "{indent}for (int {iterator} = {start_name}; {iterator} < {end_name}; {iterator} = {iterator} + 1) {{"
-                );
+                let known = matches!(end_value, Expr::Num(n, _, _) if *n < i64::from(i32::MAX));
+                if inclusive && !known {
+                    // One step past the largest int would go wrong, so the
+                    // last round does not take it.
+                    let more = self.fresh_range_name("more");
+                    let _ = writeln!(self.out, "{indent}int {more} = ({start_name} <= {end_name});");
+                    let _ = writeln!(self.out, "{indent}for (int {iterator} = {start_name}; ({more} != 0); {iterator} = {iterator} + {more}) {{");
+                    let _ = writeln!(self.out, "{indent}    {more} = ({iterator} < {end_name});");
+                } else {
+                    let compare = if inclusive { "<=" } else { "<" };
+                    let _ = writeln!(
+                        self.out,
+                        "{indent}for (int {iterator} = {start_name}; {iterator} {compare} {end_name}; {iterator} = {iterator} + 1) {{"
+                    );
+                }
                 self.loop_depth += 1;
                 let body_result = self.emit_statements(function, body, depth + 1);
                 self.loop_depth -= 1;
@@ -350,7 +420,7 @@ impl<'a> Emitter<'a> {
                 let expected = function.return_type.into();
                 match value {
                     Some(value) => {
-                        let actual = self.expression_type(function, value)?;
+                        let actual = self.value_type(function, expected, value)?;
                         self.require_type(*line, expected, actual, "return value")?;
                         let value = self.expression(function, value)?;
                         let _ = writeln!(self.out, "{indent}return {value};");
@@ -395,8 +465,16 @@ impl<'a> Emitter<'a> {
             Expr::Num(value, value_type, _) => {
                 if self.target == TargetDialect::Cpp && *value_type == super::ScalarType::Bool {
                     (*value != 0).to_string()
+                } else if HirType::from(*value_type) == HirType::Char {
+                    match value {
+                        9 => "'\\t'".to_string(),
+                        10 => "'\\n'".to_string(),
+                        39 | 92 => format!("'\\{}'", *value as u8 as char),
+                        32..=126 => format!("'{}'", *value as u8 as char),
+                        _ => format!("'\\x{value:02x}'"),
+                    }
                 } else {
-                    value.to_string()
+                    if *value > i64::from(i32::MAX) { format!("{value}u") } else { value.to_string() }
                 }
             }
             Expr::Var(name, _) => self.target_name(name),
@@ -415,8 +493,14 @@ impl<'a> Emitter<'a> {
                 if *operator == "as usize" {
                     return self.expression(function, value);
                 }
+                if let Some(to) = super::cast_target(operator) {
+                    return Ok(format!("(({}){})", self.target_type(to.into()), self.expression(function, value)?));
+                }
+                if *operator == super::WRAPPING {
+                    return self.wrapping(function, expression, value);
+                }
                 let operator =
-                    if *operator == "!" && self.expression_type(function, value)? == HirType::I32 {
+                    if *operator == "!" && self.expression_type(function, value)? != HirType::Bool {
                         "~"
                     } else {
                         operator
@@ -469,6 +553,36 @@ impl<'a> Emitter<'a> {
         })
     }
 
+    /// The C for a `wrapping_` method. An int must not overflow in C, so its
+    /// arithmetic is done in unsigned int, which wraps.
+    fn wrapping(&self, function: &Func, whole: &Expr, inner: &Expr) -> Result<String, TranslateError> {
+        let value_type = self.expression_type(function, whole)?;
+        let (operator, left, right) = match inner {
+            Expr::Binary(operator, left, right, _) => (*operator, self.expression(function, left)?, self.expression(function, right)?),
+            Expr::Unary(_, value, _) => ("-", "0".to_string(), self.expression(function, value)?),
+            _ => return self.expression(function, inner),
+        };
+        let count = match inner {
+            Expr::Binary("<<" | ">>", _, right, _) if !matches!(&**right, Expr::Num(0..=31, _, _)) => {
+                format!("({} & 31)", self.expression(function, right)?)
+            }
+            _ => right.clone(),
+        };
+        Ok(match (value_type, operator) {
+            (HirType::I32, "+" | "-" | "*") => format!("((int)((unsigned int){left} {operator} (unsigned int){right}))"),
+            (HirType::I32, "<<") => format!("((int)((unsigned int){left} << {count}))"),
+            (HirType::I32, "/" | "%") if !self.checking => {
+                return Err(TranslateError::new(
+                    expression_line(whole),
+                    "unsupported: wrapping_div and wrapping_rem have no counterpart in C and C++, where dividing the smallest int by -1 goes wrong; use / or %",
+                ))
+            }
+            (_, "<<" | ">>") => format!("({left} {operator} {count})"),
+            (HirType::I32 | HirType::U32, _) => format!("({left} {operator} {right})"),
+            _ => format!("(({})({left} {operator} {right}))", self.target_type(value_type)),
+        })
+    }
+
     fn lvalue(&self, function: &Func, target: &LValue) -> Result<String, TranslateError> {
         Ok(match target {
             LValue::Deref(_, line) => return Err(super::memory_feature_error(*line, "Rust", "C")),
@@ -494,31 +608,34 @@ impl<'a> Emitter<'a> {
             Expr::Var(name, line) => self.lookup_type(function, name, *line),
             Expr::Index(name, index, line) => (|| -> Result<HirType, TranslateError> {
                 self.lookup_array(function, name, *line)?;
-                let index_type = match &**index {
-                    Expr::Unary("as usize", value, _) => self.expression_type(function, value)?,
-                    _ => self.expression_type(function, index)?,
-                };
-                self.require_type(*line, HirType::I32, index_type, "array index")?;
-                Ok(HirType::I32)
+                self.require_index(function, index, *line)?;
+                self.binding_type(function, name, *line)
             })(),
+            Expr::Unary(super::WRAPPING, value, _) => self.wrapping_type(function, value, line),
             Expr::Unary(operator, value, _) => (|| -> Result<HirType, TranslateError> {
                 let value_type = self.expression_type(function, value)?;
+                if let Some(to) = super::cast_target(operator) {
+                    return match value_type {
+                        HirType::Unit => Err(type_error(line, "unit cannot be turned into a number with as")),
+                        _ => Ok(to.into()),
+                    };
+                }
                 match *operator {
                     "as usize" => Err(type_error(
                         line,
                         "'as usize' casts are only supported directly inside array indexes",
                     )),
+                    "-" if matches!(value_type, HirType::I8 | HirType::I16) => Ok(value_type),
                     "-" | "~" => {
                         self.require_type(line, HirType::I32, value_type, "unary operand")?;
                         Ok(HirType::I32)
                     }
-                    "!" if matches!(value_type, HirType::I32 | HirType::Bool) => Ok(value_type),
+                    "!" if matches!(value_type, HirType::I32 | HirType::U32 | HirType::Bool) => Ok(value_type),
                     _ => Err(type_error(line, "unsupported unary operand type")),
                 }
             })(),
             Expr::Binary(operator, left, right, _) => (|| -> Result<HirType, TranslateError> {
-                let left_type = self.expression_type(function, left)?;
-                let right_type = self.expression_type(function, right)?;
+                let (left_type, right_type) = self.pair_types(function, left, right, matches!(*operator, "<<" | ">>"))?;
                 match *operator {
                     "&&" | "||" => {
                         self.require_pair(line, HirType::Bool, left_type, right_type)?;
@@ -528,11 +645,15 @@ impl<'a> Emitter<'a> {
                         self.require_type(line, left_type, right_type, "comparison operand")?;
                         Ok(HirType::Bool)
                     }
+                    "<" | "<=" | ">" | ">=" if left_type == right_type && left_type != HirType::Bool && left_type != HirType::Unit => Ok(HirType::Bool),
                     "<" | "<=" | ">" | ">=" => {
                         self.require_pair(line, HirType::I32, left_type, right_type)?;
                         Ok(HirType::Bool)
                     }
                     "&" | "|" | "^" if left_type == right_type => Ok(left_type),
+                    _ if left_type.is_small() || right_type.is_small() => Err(small_arithmetic(line, left_type, right_type)),
+                    "+" | "-" | "*" | "/" | "%" if left_type == HirType::U32 && right_type == HirType::U32 => Ok(left_type),
+                    "<<" | ">>" if left_type.limits().is_some() && right_type.limits().is_some() => Ok(left_type),
                     "+" | "-" | "*" | "/" | "%" | "<<" | ">>" | "&" | "|" | "^" => {
                         self.require_pair(line, HirType::I32, left_type, right_type)?;
                         Ok(HirType::I32)
@@ -540,9 +661,17 @@ impl<'a> Emitter<'a> {
                     _ => Err(type_error(line, "unsupported binary operand types")),
                 }
             })(),
-            Expr::Assign(target, value, _, _) => (|| -> Result<HirType, TranslateError> {
+            Expr::Assign(target, value, source, _) => (|| -> Result<HirType, TranslateError> {
                 let target_type = self.lvalue_type(function, target)?;
-                let value_type = self.expression_type(function, value)?;
+                let value_type = self.value_type(function, target_type, value)?;
+                if let AssignmentProvenance::Compound(operator) = source {
+                    if target_type.is_small() && !matches!(*operator, "&" | "|" | "^") {
+                        return Err(small_arithmetic(line, target_type, value_type));
+                    }
+                    if matches!(*operator, "<<" | ">>") && target_type.limits().is_some() && value_type.limits().is_some() {
+                        return Ok(HirType::Unit);
+                    }
+                }
                 self.require_type(line, target_type, value_type, "assignment")?;
                 Ok(HirType::Unit)
             })(),
@@ -561,12 +690,70 @@ impl<'a> Emitter<'a> {
                     ));
                 }
                 for (argument, expected) in arguments.iter().zip(&signature.parameters) {
-                    let actual = self.expression_type(function, argument)?;
+                    let actual = self.value_type(function, *expected, argument)?;
                     self.require_type(*line, *expected, actual, "function argument")?;
                 }
                 Ok(signature.result)
             })(),
         }
+    }
+
+    /// The type of a value that has to be `expected`: a number written
+    /// without a type takes any type it fits in.
+    fn value_type(&self, function: &Func, expected: HirType, value: &Expr) -> Result<HirType, TranslateError> {
+        let actual = self.expression_type(function, value)?;
+        Ok(if fits(value, expected) { expected } else { actual })
+    }
+
+    fn pair_types(&self, function: &Func, left: &Expr, right: &Expr, shift: bool) -> Result<(HirType, HirType), TranslateError> {
+        let (left_type, right_type) = (self.expression_type(function, left)?, self.expression_type(function, right)?);
+        Ok(if left_type == right_type || shift {
+            (left_type, right_type)
+        } else if fits(left, right_type) {
+            (right_type, right_type)
+        } else if fits(right, left_type) {
+            (left_type, left_type)
+        } else {
+            (left_type, right_type)
+        })
+    }
+
+    fn wrapping_type(&self, function: &Func, value: &Expr, line: usize) -> Result<HirType, TranslateError> {
+        let number = |value_type: HirType| match value_type.limits() {
+            Some(_) => Ok(value_type),
+            None => Err(type_error(line, &format!("the wrapping methods are for integers, found {}", type_name(value_type)))),
+        };
+        match value {
+            Expr::Binary(operator @ ("<<" | ">>"), left, right, _) => {
+                let left_type = number(self.expression_type(function, left)?)?;
+                if left_type.is_small() {
+                    return Err(small_arithmetic(line, left_type, left_type));
+                }
+                let count = self.value_type(function, HirType::U32, right)?;
+                self.require_type(line, HirType::U32, count, if *operator == "<<" { "wrapping_shl" } else { "wrapping_shr" })?;
+                Ok(left_type)
+            }
+            Expr::Binary(_, left, right, _) => {
+                let left_type = number(self.expression_type(function, left)?)?;
+                let right_type = self.value_type(function, left_type, right)?;
+                self.require_type(line, left_type, right_type, "a wrapping method")?;
+                Ok(left_type)
+            }
+            Expr::Unary(_, value, _) => number(self.expression_type(function, value)?),
+            _ => self.expression_type(function, value),
+        }
+    }
+
+    /// An array index is a number, with or without `as usize`.
+    fn require_index(&self, function: &Func, index: &Expr, line: usize) -> Result<(), TranslateError> {
+        let index_type = match index {
+            Expr::Unary("as usize", value, _) => self.expression_type(function, value)?,
+            _ => self.expression_type(function, index)?,
+        };
+        if index_type.limits().is_some() {
+            return Ok(());
+        }
+        self.require_type(line, HirType::I32, index_type, "array index")
     }
 
     fn lvalue_type(&self, function: &Func, target: &LValue) -> Result<HirType, TranslateError> {
@@ -575,12 +762,8 @@ impl<'a> Emitter<'a> {
             LValue::Deref(_, line) => Err(super::memory_feature_error(*line, "Rust", "C")),
             LValue::Index(name, index, line) => {
                 self.lookup_array(function, name, *line)?;
-                let index_type = match index {
-                    Expr::Unary("as usize", value, _) => self.expression_type(function, value)?,
-                    _ => self.expression_type(function, index)?,
-                };
-                self.require_type(*line, HirType::I32, index_type, "array index")?;
-                Ok(HirType::I32)
+                self.require_index(function, index, *line)?;
+                self.binding_type(function, name, *line)
             }
         }
     }
@@ -710,6 +893,12 @@ impl<'a> Emitter<'a> {
         match (self.target, value_type) {
             (TargetDialect::Cpp, HirType::Bool) => "bool",
             (TargetDialect::Cpp, HirType::Unit) => "void",
+            (_, HirType::Char) => "char",
+            (_, HirType::U32) => "unsigned int",
+            (_, HirType::U16) => "unsigned short",
+            (_, HirType::U8) => "unsigned char",
+            (_, HirType::I16) => "short",
+            (_, HirType::I8) => "signed char",
             _ => "int",
         }
     }
@@ -775,7 +964,7 @@ fn statement_flow(statement: &Stmt) -> Flow {
             falls_through: true,
             breaks_current_loop: false,
         },
-        Stmt::Decl(..) | Stmt::DeclArray(..) | Stmt::Expr(..) => Flow {
+        Stmt::Decl(..) | Stmt::DeclArray(..) | Stmt::Expr(..) | Stmt::Print(_) => Flow {
             falls_through: true,
             breaks_current_loop: false,
         },
@@ -792,10 +981,11 @@ fn range_start(initial: &Option<Box<Stmt>>) -> Result<(&str, &Expr, usize), Tran
     }
 }
 
-fn range_end<'a>(condition: &'a Option<Expr>, iterator: &str) -> Result<&'a Expr, TranslateError> {
+/// The end of a range, and whether the end itself belongs to it.
+fn range_end<'a>(condition: &'a Option<Expr>, iterator: &str) -> Result<(&'a Expr, bool), TranslateError> {
     match condition {
-        Some(Expr::Binary("<", left, end, _)) if matches!(&**left, Expr::Var(name, _) if name == iterator) => {
-            Ok(end)
+        Some(Expr::Binary(operator @ ("<" | "<="), left, end, _)) if matches!(&**left, Expr::Var(name, _) if name == iterator) => {
+            Ok((end, *operator == "<="))
         }
         _ => Err(TranslateError::new(
             0,
@@ -818,8 +1008,31 @@ fn type_name(value_type: HirType) -> &'static str {
     match value_type {
         HirType::I32 => "i32",
         HirType::Bool => "bool",
+        HirType::Char => "char",
         HirType::Unit => "unit",
+        HirType::U32 => "u32",
+        HirType::U16 => "u16",
+        HirType::U8 => "u8",
+        HirType::I16 => "i16",
+        HirType::I8 => "i8",
     }
+}
+
+/// Can this number, written without a type, be of type `wanted`?
+fn fits(value: &Expr, wanted: HirType) -> bool {
+    let Some((low, high)) = wanted.limits() else { return false };
+    match value {
+        Expr::Num(n, super::ScalarType::I32, _) => (low..=high).contains(n),
+        Expr::Unary("-", inner, _) => matches!(&**inner, Expr::Num(n, super::ScalarType::I32, _) if (low..=high).contains(&-n)),
+        Expr::Binary("+" | "-" | "*" | "/" | "%" | "&" | "|" | "^", left, right, _) => fits(left, wanted) && fits(right, wanted),
+        Expr::Binary("<<" | ">>", left, _, _) => fits(left, wanted),
+        _ => false,
+    }
+}
+
+fn small_arithmetic(line: usize, left: HirType, right: HirType) -> TranslateError {
+    let small = type_name(if left.is_small() { left } else { right });
+    type_error(line, &format!("arithmetic with {small} is not supported; turn the value into an i32 first, as in (x as i32) + 1"))
 }
 
 fn type_error(line: usize, message: &str) -> TranslateError {

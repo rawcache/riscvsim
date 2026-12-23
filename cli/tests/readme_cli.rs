@@ -65,12 +65,16 @@ fn run_sum(args: &[&str]) -> (String, i32) {
 fn quick_start_blocks_are_the_real_output() {
     let Some(text) = readme() else { return };
     assert!(text.contains(&format!("```asm\n{SUM_S}```")), "README Quick start must show sum.s as:\n{SUM_S}");
-    for args in [&["run", "sum.s"][..], &["run", "sum.s", "--expect", "t2=30"][..]] {
-        let (out, code) = run_sum(args);
-        assert_eq!(code, 0, "riscvsim {} should pass", args.join(" "));
-        let shown = format!("```sh\nriscvsim {}\n```\n\n```text\n{}\n```", args.join(" "), out.trim_end());
-        assert!(text.contains(&shown), "README block for `riscvsim {}` differs from the real output:\n{out}", args.join(" "));
-    }
+    let (out, code) = run_sum(&["run", "sum.s"]);
+    assert_eq!(code, 0, "riscvsim run sum.s should pass");
+    let shown = format!("```sh\nriscvsim run sum.s\n```\n\n```text\n{}\n```", out.trim_end());
+    assert!(text.contains(&shown), "README block for `riscvsim run sum.s` differs from the real output:\n{out}");
+    // Run 13: the README shows what --expect adds, which is the last line.
+    let (out, code) = run_sum(&["run", "sum.s", "--expect", "t2=30"]);
+    assert_eq!(code, 0, "riscvsim run sum.s --expect t2=30 should pass");
+    let last = out.trim_end().lines().last().expect("output");
+    let shown = format!("```sh\nriscvsim run sum.s --expect t2=30\n```\n\nThe last line is then:\n\n```text\n{last}\n```");
+    assert!(text.contains(&shown), "README block for --expect differs from the real last line: {last}");
     let (out, code) = run_sum(&["run", "sum.s", "--expect", "t2=31"]);
     assert_eq!(code, 1, "a failing check exits 1, as the README says");
     assert!(out.contains("t2 expected 31, got 30"), "{out}");
@@ -87,7 +91,9 @@ fn header_names_the_tool_and_its_home() {
     assert!(header.contains("A RISC-V simulator with a real five-stage pipeline. The engine behind <a href=\"https://studyriscv.com\">studyriscv.com</a>."));
     assert!(header.contains("<source media=\"(prefers-color-scheme: dark)\" srcset=\"assets/logo-dark.svg\">"));
     assert!(header.contains("<img src=\"assets/logo-light.svg\" width=\"72\" alt=\"riscvsim logo\">"));
-    assert!(header.contains("<img src=\"assets/demo.svg\" width=\"760\""));
+    // Run 13: the header shows the terminal app, and lesson 1 has the demo.
+    assert!(header.contains("<img src=\"assets/terminal.svg\" width=\"760\""));
+    assert_eq!(text.matches("assets/demo.svg").count(), 1, "the demo picture is shown once");
     assert!(!text.contains("OWNER_TOKEN"), "the owner placeholder was not filled in");
 }
 

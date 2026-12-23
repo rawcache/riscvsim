@@ -1,0 +1,40 @@
+            riscvsim
+            Watch a processor run your code
+            version 0.4.0
+
+
+ ╭─ How it works ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │                                                                                                                                                            │
+ │   Fetch        get the next instruction                                                                                                                    │
+ │      Decode       read what it asks for                                                                                                                    │
+ │         Execute      do the math                                                                                                                           │
+ │            Memory       load or store a value                                                                                                              │
+ │               Write back   save the result                                                                                                                 │
+ │                                                                                                                                                            │
+ │  Every instruction goes through these five steps. riscvsim shows you each one.                                                                             │
+ │                                                                                                                                                            │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭─ What would you like to do? ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │                                                                                                                                                            │
+ │  Pick one to begin. You can change your mind at any time.                                                                                                  │
+ │                                                                                                                                                            │
+ │  ❯ Step through an example    start here if you are new                                                                                                    │
+ │    Write my own code          typed here or pasted                                                                                                         │
+ │    Open a file                from this folder                                                                                                             │
+ │    Browse all commands        everything it can do                                                                                                         │
+ │                                                                                                                                                            │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+  ↑ ↓ choose   Enter confirm   Esc close

@@ -376,6 +376,7 @@ impl RecordState {
 
     fn scalar_size(&self, t: ScalarType) -> usize {
         match t {
+            ScalarType::Byte => 1,
             ScalarType::I32 => 4,
             ScalarType::Bool | ScalarType::Unit => 1,
             ScalarType::Int(IntTy { bits: IntTy::LONG, .. }) | ScalarType::Ptr(..) => self.pointer_bytes(),
@@ -2684,6 +2685,7 @@ impl Parser {
             match s {
                 Stmt::Decl(_, Some(e), _, _) | Stmt::Return(Some(e), _, _) => self.strip_expr(e, false)?,
                 Stmt::Expr(e, _) => self.strip_expr(e, true)?,
+                Stmt::Print(print) => print.values_mut().try_for_each(|e| self.strip_expr(e, false))?,
                 Stmt::DeclArray(_, _, init, _, _, _) => init.iter_mut().try_for_each(|e| self.strip_expr(e, false))?,
                 Stmt::If(c, a, b, _) => {
                     self.strip_expr(c, false)?;
