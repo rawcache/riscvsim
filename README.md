@@ -68,6 +68,7 @@ Choose **Step through an example** and press **Enter** to move forward. There is
 | `←` | Go back |
 | `Space` | Play or pause |
 | `Tab` | Switch between RISC-V, registers, memory and other languages |
+| `Shift+Tab` | Move between your code and the result |
 | `/` | See every command |
 
 To open your own file, run `riscvsim tui sum.c`. It also takes `.cpp`, `.rs` and `.s`.
@@ -85,7 +86,29 @@ New to processors? `riscvsim demo` teaches the pipeline in [six short lessons](c
 
 ## Run a program and check the answer
 
-Save this as `sum.s`. It adds 10 and 20.
+Save this as `sum.c`. It adds 10 and 20.
+
+```c
+int main() {
+    int a = 10;
+    int b = 20;
+    return a + b;
+}
+```
+
+```sh
+riscvsim run sum.c
+```
+
+The output starts with the answer, and the registers follow:
+
+```text
+✓ sum.c · C · 17 instructions · RV32IM 5-stage pipeline
+
+main returned 30
+```
+
+`.cpp` and `.rs` files work the same way. In RISC-V, the program is `sum.s`:
 
 ```asm
 addi t0, zero, 10
@@ -210,7 +233,7 @@ riscvsim models one processor with a classic five-stage pipeline. It supports th
 
 </details>
 
-It is made for learning, so it does not boot an operating system, load compiled programs or make system calls. See [all supported instructions and limits](cli/docs/limits.md).
+It is made for learning, so it does not boot an operating system or load compiled programs. A program prints and ends with `ecall`; other system calls are not supported. See [all supported instructions and limits](cli/docs/limits.md).
 
 The same engine runs the free lessons and simulator at [studyriscv.com](https://studyriscv.com).
 

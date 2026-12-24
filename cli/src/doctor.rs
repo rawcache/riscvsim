@@ -207,10 +207,13 @@ fn render_report(
                 ));
             }
             let methods: HashSet<InstallMethod> = inspection.copies.iter().map(|c| c.install_method).collect();
-            if methods.contains(&InstallMethod::Homebrew) {
+            let older = remove_older(&inspection.copies);
+            let same = older.is_empty();
+            fix.extend(older);
+            if same && methods.contains(&InstallMethod::Homebrew) {
                 fix.push("remove the Homebrew copy: brew uninstall riscvsim".into());
             }
-            if methods.contains(&InstallMethod::QuickStart) {
+            if same && methods.contains(&InstallMethod::QuickStart) {
                 fix.push("remove the quick-start copy: rm ~/.local/bin/riscvsim".into());
             }
             checks.push(Check::Warn {
@@ -317,6 +320,74 @@ fn render_report(
     lines
 }
 
+/// The version of a newer riscvsim on the PATH that this one, `running`,
+/// hides by coming first. None when all is well. Never uses the network.
+pub fn newer_copy(running: &str) -> Option<String> {
+    let active = resolve_path(&std::env::current_exe().ok()?);
+    newer_copy_in(&std::env::var_os("PATH")?, &active, running)
+}
+
+fn newer_copy_in(path_value: &std::ffi::OsStr, active: &Path, running: &str) -> Option<String> {
+    let mut copies = std::env::split_paths(path_value).map(|dir| dir.join(executable_name())).filter(|path| path.is_file());
+    if resolve_path(&copies.next()?) != active {
+        return None;
+    }
+    let mut newest: Option<String> = None;
+    for copy in copies.filter(|path| resolve_path(path) != active) {
+        let Some(version) = version_number(&executable_version(&copy)) else { continue };
+        if update::version_newer(&version, newest.as_deref().unwrap_or(running)) {
+            newest = Some(version);
+        }
+    }
+    newest
+}
+
+/// [`newer_copy`] on its own thread, into a slot the start screen reads.
+pub fn spawn_newer_copy_check(running: &'static str, slot: std::sync::Arc<std::sync::Mutex<Option<String>>>) {
+    std::thread::spawn(move || {
+        let found = newer_copy(running);
+        if let Ok(mut slot) = slot.lock() {
+            *slot = found;
+        }
+    });
+}
+
+/// "0.4.2" from "riscvsim 0.4.2".
+fn version_number(version: &str) -> Option<String> {
+    let number = version.strip_prefix("riscvsim ")?.trim_start_matches('v');
+    number.starts_with(|c: char| c.is_ascii_digit()).then(|| number.to_string())
+}
+
+/// `path` as one word of a shell command.
+fn shell_word(path: &Path) -> String {
+    let text = path.display().to_string();
+    if text.chars().all(|c| c.is_alphanumeric() || "/._-+@".contains(c)) {
+        text
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+/// How to remove each copy that is older than the newest one. Empty when
+/// all copies are the same version.
+fn remove_older(copies: &[ExecutableCopy]) -> Vec<String> {
+    let numbers: Vec<Option<String>> = copies.iter().map(|copy| version_number(&copy.version)).collect();
+    let older = |number: &Option<String>| {
+        let Some(number) = number else { return false };
+        numbers.iter().flatten().any(|other| update::version_newer(other, number))
+    };
+    copies
+        .iter()
+        .zip(&numbers)
+        .filter(|(_, number)| older(number))
+        .map(|(copy, _)| match copy.install_method {
+            InstallMethod::Homebrew => "remove the older copy: brew uninstall riscvsim".to_string(),
+            InstallMethod::QuickStart => format!("remove the older copy: rm {}", shell_word(&copy.visible_path)),
+            _ => format!("remove the older copy the way you installed it: {}", copy.visible_path.display()),
+        })
+        .collect()
+}
+
 fn path_copies() -> Vec<ExecutableCopy> {
     let Some(path_value) = std::env::var_os("PATH") else {
         return Vec::new();
@@ -384,6 +455,8 @@ fn classify_install_method(
         || resolved.contains("/homebrew/")
         || visible.contains("/.linuxbrew/")
         || resolved.contains("/.linuxbrew/")
+        // Homebrew on an Intel Mac links from /usr/local/bin.
+        || resolved.contains("/cellar/riscvsim/")
     {
         return InstallMethod::Homebrew;
     }
@@ -521,6 +594,67 @@ mod tests {
                 Some(Path::new("/opt/example-home")),
             ),
             InstallMethod::QuickStart
+        );
+    }
+
+    /// Two copies on the PATH, each a script that prints its version.
+    #[cfg(unix)]
+    fn two_copies(first: &str, second: &str) -> (PathBuf, std::ffi::OsString, [PathBuf; 2]) {
+        use std::os::unix::fs::PermissionsExt;
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let root = std::env::temp_dir().join(format!("riscvsim-copies-{}-{n}", std::process::id()));
+        let paths = [("a", first), ("b", second)].map(|(name, version)| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("riscvsim");
+            std::fs::write(&file, format!("#!/bin/sh\necho 'riscvsim {version}'\n")).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            super::resolve_path(&file)
+        });
+        let path = std::env::join_paths([root.join("a"), root.join("b")]).unwrap();
+        (root, path, paths)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_older_copy_that_opens_first_hides_a_newer_one() {
+        let (root, path, [older, newer]) = two_copies("0.4.1", "0.4.2");
+        assert_eq!(super::newer_copy_in(&path, &older, "0.4.1").as_deref(), Some("0.4.2"));
+        // Started by its full path, the second copy is not the one that opens first.
+        assert_eq!(super::newer_copy_in(&path, &newer, "0.4.2"), None);
+        // A copy that is not on the PATH, such as a fresh build, says nothing.
+        assert_eq!(super::newer_copy_in(&path, Path::new("/elsewhere/riscvsim"), "0.4.0"), None);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (root, path, [newer, _]) = two_copies("0.4.2", "0.4.1");
+        assert_eq!(super::newer_copy_in(&path, &newer, "0.4.2"), None, "the newer one opens first");
+        let _ = std::fs::remove_dir_all(root);
+        let (root, path, [first, _]) = two_copies("0.4.1", "0.4.1");
+        assert_eq!(super::newer_copy_in(&path, &first, "0.4.1"), None, "the same version twice");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn doctor_gives_the_command_that_removes_the_older_copy() {
+        let at = |path: &str, version: &str, method| ExecutableCopy {
+            version: format!("riscvsim {version}"),
+            ..copy(path, path, method)
+        };
+        let quick = "/u/pat/.local/bin/riscvsim";
+        let brew = "/opt/homebrew/bin/riscvsim";
+        let old_quick = [at(quick, "0.4.1", InstallMethod::QuickStart), at(brew, "0.4.2", InstallMethod::Homebrew)];
+        assert_eq!(super::remove_older(&old_quick), [format!("remove the older copy: rm {quick}")]);
+        let old_brew = [at(quick, "0.4.2", InstallMethod::QuickStart), at(brew, "0.4.1", InstallMethod::Homebrew)];
+        assert_eq!(super::remove_older(&old_brew), ["remove the older copy: brew uninstall riscvsim"]);
+        let same = [at(quick, "0.4.1", InstallMethod::QuickStart), at(brew, "0.4.1", InstallMethod::Homebrew)];
+        assert!(super::remove_older(&same).is_empty());
+        let spaced = [at("/u/a b/.local/bin/riscvsim", "0.4.1", InstallMethod::QuickStart), at(brew, "0.4.2", InstallMethod::Homebrew)];
+        assert_eq!(super::remove_older(&spaced), ["remove the older copy: rm '/u/a b/.local/bin/riscvsim'"]);
+        // Homebrew on an Intel Mac.
+        assert_eq!(
+            classify_install_method(Path::new("/usr/local/bin/riscvsim"), Path::new("/usr/local/Cellar/riscvsim/0.4.1/bin/riscvsim"), None),
+            InstallMethod::Homebrew
         );
     }
 }

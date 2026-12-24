@@ -10,9 +10,8 @@
  │    3  addi t1, t0, 3                       │ │  t2    0                                │
  │ ❯  4  add  t2, t1, t0                      │ │                                         │
  │                                            │ │                                         │
- │                                            │ │                                         │
  ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────╯
- ╭─ Commands ──────────────────────────────────────────────────────────────────── 8 of 8 ─╮
+ ╭─ Commands ──────────────────────────────────────────────────────────────────── 9 of 9 ─╮
  │  ❯ /examples     pick a program to try                                                 │
  │    /new          write your own                                                        │
  │    /open         open a file                                                           │
@@ -20,6 +19,7 @@
  │    /finish       jump to the answer                                                    │
  │    /restart      go back to the start                                                  │
  │    /speed        slow, normal or fast                                                  │
+ │    /home         back to the start screen                                              │
  │    /keys         every key on one page                                                 │
  │                                                                                        │
  ╰────────────────────────────────────────────────────────────────────────────────────────╯

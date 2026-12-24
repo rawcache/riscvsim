@@ -133,7 +133,7 @@ fn help_text(p: &Paint) -> String {
   riscvsim <command> [options]
 
 {commands}
-  run          assemble and run a program, print registers and stats
+  run          run a C, C++, Rust or RISC-V program, print registers and stats
   demo         six short lessons on the pipeline, cycle by cycle
   tui          interactive simulator: step, rewind, watch the pipeline
   translate    a documented subset of C, C++ and Rust to assembly, and back
@@ -145,6 +145,7 @@ fn help_text(p: &Paint) -> String {
 {examples}
   riscvsim demo                 lesson 1 of the course, cycle by cycle
   riscvsim run add.s            final registers + cycles, CPI, stalls
+  riscvsim run sum.c            the same for C, C++ (.cpp) and Rust (.rs)
   riscvsim run add.s -v         watch every instruction retire
   riscvsim run wide.s --xlen=64 run with 64-bit registers
   riscvsim tui add.s            step through it in the terminal
@@ -174,10 +175,13 @@ Docs: {DOCS_URL}",
 
 fn run_help(p: &Paint) -> String {
     format!(
-        "{title} {dot} assemble and run a RISC-V program
+        "{title} {dot} run a C, C++, Rust or RISC-V program
 
 {usage}
-  riscvsim run <file.s> [options]
+  riscvsim run <file> [options]
+
+The ending names the language: .c, .cpp, .cc, .cxx, .rs, or .s for RISC-V.
+C, C++ and Rust are translated to RISC-V first; no compiler is needed.
 
 Runs the program on a 5-stage pipeline (forwarding, load-use stalls,
 2-bit branch prediction), then prints the registers it changed in hex and
@@ -198,6 +202,7 @@ Long runs show a live status line; Ctrl-C stops with a summary.
 
 {examples}
   riscvsim run add.s
+  riscvsim run sum.c
   riscvsim run loop.s --verbose
   riscvsim run wide.s --xlen=64
   riscvsim run big.s --limit 5000000 --watch a0
@@ -264,6 +269,7 @@ fn tui_help(p: &Paint) -> String {
 The file can be RISC-V (.s), C (.c), C++ (.cpp) or Rust (.rs).
 Press / to browse commands. Try /examples or /open sum.s.
 Tab switches between RISC-V, registers, memory and other languages.
+Shift+Tab moves between your code and the result, to write or to scroll.
 Keys: Enter next step, {left} back, Space play or pause, ? all keys, Ctrl+C quit
 Needs a terminal of at least 60x20.
 
@@ -493,7 +499,7 @@ struct CommandDef {
 }
 
 const CLI: &[CommandDef] = &[
-    CommandDef { name: "run", about: "assemble and run a program", flags: RUN_FLAGS, operand: Operand::File, help: run_help, run: cmd_run },
+    CommandDef { name: "run", about: "run a C, C++, Rust or RISC-V program", flags: RUN_FLAGS, operand: Operand::File, help: run_help, run: cmd_run },
     CommandDef { name: "demo", about: "a six-lesson course on the pipeline", flags: DEMO_FLAGS, operand: Operand::Sample, help: demo_help, run: cmd_demo },
     CommandDef { name: "tui", about: "the interactive simulator", flags: TUI_FLAGS, operand: Operand::File, help: tui_help, run: cmd_tui },
     CommandDef { name: "translate", about: "a subset of C, C++ and Rust to assembly, and back", flags: TRANSLATE_FLAGS, operand: Operand::File, help: translate_help, run: cmd_translate },
@@ -680,6 +686,7 @@ fn main() -> ExitCode {
         if term::Stream::Stdout.is_tty() && !std::env::var("TERM").is_ok_and(|t| t == "dumb") {
             return cmd_tui(&Args::default());
         }
+        progress::stop_with_reader();
         return print_text(home_text(&Paint::new()));
     };
     let rest = &args[1..];
@@ -689,6 +696,12 @@ fn main() -> ExitCode {
     if command == update::REFRESH_COMMAND {
         update::refresh_now();
         return ExitCode::SUCCESS;
+    }
+
+    // The servers and the terminal app handle a closed connection themselves.
+    let stays_open = matches!(command.as_str(), "serve" | "mcp" | "tui") || rest.iter().any(|a| a == "-i" || a == "--interactive");
+    if wants_help || !stays_open {
+        progress::stop_with_reader();
     }
 
     let shows_update_notice = matches!(command.as_str(), "run" | "demo" | "translate" | "serve")
@@ -808,6 +821,7 @@ fn run_opts(args: &Args, path: String) -> Result<run::RunOpts, ExitCode> {
     Ok(run::RunOpts {
         path,
         xlen: width,
+        xlen_given: args.value(&["--xlen"]).is_some(),
         expect: expect_checks(args, width)?,
         verbose: args.has(&["--verbose", "-v"]),
         limit: step_limit(args)?,
@@ -845,10 +859,36 @@ fn cmd_run(args: &Args) -> ExitCode {
     if args.has(&["--interactive", "-i"]) {
         return cmd_tui(args);
     }
-    if args.has(&["--json"]) {
-        return cmd_run_json(&opts);
+    let json = args.has(&["--json"]);
+    match tui::code::Lang::of_file(&opts.path).filter(|lang| lang.compiled()) {
+        Some(lang) => run_compiled(lang, &opts, json),
+        None if json => cmd_run_json(&opts),
+        None => run::cmd(opts),
     }
-    run::cmd(opts)
+}
+
+/// A C, C++ or Rust file: translate it, then run the RISC-V.
+fn run_compiled(lang: tui::code::Lang, opts: &run::RunOpts, json: bool) -> ExitCode {
+    use sim_engine::report::{run32, run64, RunReport};
+    let source = match run::read_source(&opts.path) {
+        Ok(source) => source,
+        Err(code) => return code,
+    };
+    match run::Compiled::new(lang, &source, opts) {
+        Ok(compiled) if json => {
+            let built = &compiled.built;
+            let mut report = if built.xlen == 64 { run64(&built.asm, opts.limit) } else { run32(&built.asm, opts.limit) };
+            report.line = compiled.own_line(report.line);
+            print_report(&report, built.xlen, opts)
+        }
+        Ok(compiled) => run::cmd_compiled(&compiled, opts),
+        Err((line, message)) if json => {
+            let pc = if opts.xlen == 64 { "0x0000000000000000" } else { "0x00000000" };
+            let report = RunReport { ok: false, output: None, line, message, registers: Vec::new(), pc: pc.into(), cycles: 0, printed: String::new() };
+            print_report(&report, opts.xlen, opts)
+        }
+        Err((line, message)) => translation_error(lang.key(opts.xlen), &opts.path, &source, line, &message),
+    }
 }
 
 fn cmd_demo(args: &Args) -> ExitCode {
@@ -935,12 +975,16 @@ fn json_report(source: &str, opts: &run::RunOpts) -> ExitCode {
     } else {
         sim_engine::report::run32(source, opts.limit)
     };
+    print_report(&report, opts.xlen, opts)
+}
+
+fn print_report(report: &sim_engine::report::RunReport, xlen: u32, opts: &run::RunOpts) -> ExitCode {
     let assembled = !report.registers.is_empty();
     let mut checks_pass = None;
-    match serde_json::to_string_pretty(&report) {
+    match serde_json::to_string_pretty(report) {
         Ok(json) if opts.expect.is_empty() || !assembled => println!("{json}"),
         Ok(json) => {
-            let (expect, all) = expect_json(&opts.expect, &report.registers, opts.xlen);
+            let (expect, all) = expect_json(&opts.expect, &report.registers, xlen);
             checks_pass = Some(all);
             println!("{}", with_expect(&json, &expect));
         }
@@ -1121,21 +1165,24 @@ fn cmd_translate(args: &Args) -> ExitCode {
                 eprintln!("  {}", e.gray(help));
                 return ExitCode::from(code);
             }
-            let mut d = diag::Diagnostic::from_engine(path, &source, line, &message);
-            let lower = message.to_lowercase();
-            let rejected = lower.contains("unsupported") || lower.contains("not supported") || lower.contains("not yet");
-            if rejected && d.help.is_none() {
-                if subset_lists(from).is_some() {
-                    d.help = Some(format!(
-                        "see what is supported: riscvsim translate --subset {} or {DOCS_URL}#translation",
-                        from.to_ascii_lowercase()
-                    ));
-                }
-            }
-            eprint!("{}", d.render(&e, term::width()));
-            ExitCode::from(EXIT_ASSEMBLY)
+            translation_error(from, path, &source, line, &message)
         }
     }
+}
+
+/// Why a program could not be translated, at its line. `run` says the same.
+fn translation_error(from: &str, path: &str, source: &str, line: usize, message: &str) -> ExitCode {
+    let mut d = diag::Diagnostic::from_engine(path, source, line, message);
+    let lower = message.to_lowercase();
+    let rejected = lower.contains("unsupported") || lower.contains("not supported") || lower.contains("not yet");
+    if rejected && d.help.is_none() && subset_lists(from).is_some() {
+        d.help = Some(format!(
+            "see what is supported: riscvsim translate --subset {} or {DOCS_URL}#translation",
+            from.to_ascii_lowercase()
+        ));
+    }
+    eprint!("{}", d.render(&Paint::stderr(), term::width()));
+    ExitCode::from(EXIT_ASSEMBLY)
 }
 
 /// `translate --from rv32 --to c`: the lifter's C on stdout (or -o), each

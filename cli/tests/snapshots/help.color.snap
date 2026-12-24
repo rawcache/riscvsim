@@ -1,11 +1,11 @@
-<1>riscvsim<0> <90>v0.4.0<0> · RISC-V (RV32IM / RV64IM) 5-stage pipeline simulator
+<1>riscvsim<0> <90>v0.4.1<0> · RISC-V (RV32IM / RV64IM) 5-stage pipeline simulator
 
 <1>Usage<0>
   riscvsim                      interactive session (on a terminal)
   riscvsim <command> [options]
 
 <1>Commands<0>
-  run          assemble and run a program, print registers and stats
+  run          run a C, C++, Rust or RISC-V program, print registers and stats
   demo         six short lessons on the pipeline, cycle by cycle
   tui          interactive simulator: step, rewind, watch the pipeline
   translate    a documented subset of C, C++ and Rust to assembly, and back
@@ -17,6 +17,7 @@
 <1>Examples<0>
   riscvsim demo                 lesson 1 of the course, cycle by cycle
   riscvsim run add.s            final registers + cycles, CPI, stalls
+  riscvsim run sum.c            the same for C, C++ (.cpp) and Rust (.rs)
   riscvsim run add.s -v         watch every instruction retire
   riscvsim run wide.s --xlen=64 run with 64-bit registers
   riscvsim tui add.s            step through it in the terminal

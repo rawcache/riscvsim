@@ -1,0 +1,40 @@
+
+
+                   Welcome to riscvsim
+                   Write code and watch a processor run it, one step at a time.
+
+
+
+
+
+ ╭─ Which colors look right? ──────────────────────────────────────────────────────────────────────────────────────────╮
+ │                                                                                                                     │
+ │  ❯ Match my terminal                                                                                                │
+ │    Dark                                                                                                             │
+ │    Light                                                                                                            │
+ │                                                                                                                     │
+ │    1  int a = 5;                                                                                                    │
+ │  ❯ 2  int b = a + 7;                                                                                                │
+ │                                                                                                                     │
+ │    t0   5                                                                                                           │
+ │    t1   12                                                                                                          │
+ │                                                                                                                     │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ↑ ↓ choose   Enter continue   Esc skip

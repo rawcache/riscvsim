@@ -1,4 +1,5 @@
-//! What `/theme`, `/motion` and `/mouse` were set to, remembered between sessions in
+//! What `/theme`, `/motion` and `/mouse` were set to, and whether the
+//! first-time pages were shown, remembered between sessions in
 //! one small text file under the config directory, and the copy of unsaved
 //! work next to it.
 
@@ -12,11 +13,13 @@ pub struct Prefs {
     pub motion: bool,
     /// Clicks go to riscvsim, not to the terminal.
     pub mouse: bool,
+    /// The first-time pages were shown.
+    pub welcome: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { theme: Theme::Auto, motion: true, mouse: true }
+        Self { theme: Theme::Auto, motion: true, mouse: false, welcome: false }
     }
 }
 
@@ -76,7 +79,8 @@ pub fn load(path: &Path) -> Prefs {
         match line.split_once('=').map(|(key, value)| (key.trim(), value.trim())) {
             Some(("theme", value)) => prefs.theme = Theme::parse(value).unwrap_or(prefs.theme),
             Some(("motion", value)) => prefs.motion = value != "off",
-            Some(("mouse", value)) => prefs.mouse = value != "off",
+            Some(("mouse", value)) => prefs.mouse = value == "on",
+            Some(("welcome", value)) => prefs.welcome = value == "seen",
             _ => {}
         }
     }
@@ -88,7 +92,8 @@ pub fn save(path: &Path, prefs: Prefs) -> std::io::Result<()> {
         std::fs::create_dir_all(folder)?;
     }
     let word = |on| if on { "on" } else { "off" };
-    std::fs::write(path, format!("theme={}\nmotion={}\nmouse={}\n", prefs.theme.label(), word(prefs.motion), word(prefs.mouse)))
+    let welcome = if prefs.welcome { "welcome=seen\n" } else { "" };
+    std::fs::write(path, format!("theme={}\nmotion={}\nmouse={}\n{welcome}", prefs.theme.label(), word(prefs.motion), word(prefs.mouse)))
 }
 
 #[cfg(test)]
@@ -100,12 +105,15 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("riscvsim-prefs-{}", std::process::id()));
         let file = folder.join("riscvsim").join("tui-settings");
         assert_eq!(load(&file), Prefs::default());
-        let set = Prefs { theme: Theme::Light, motion: false, mouse: false };
+        let set = Prefs { theme: Theme::Light, motion: false, mouse: true, welcome: true };
         save(&file, set).unwrap();
         assert_eq!(load(&file), set);
         // A file from before there was /mouse.
         std::fs::write(&file, "theme=light\nmotion=off\n").unwrap();
-        assert_eq!(load(&file), Prefs { mouse: true, ..set });
+        assert_eq!(load(&file), Prefs { mouse: false, welcome: false, ..set });
+        // From before the first-time pages, with clicks on.
+        std::fs::write(&file, "theme=light\nmotion=off\nmouse=on\n").unwrap();
+        assert_eq!(load(&file), Prefs { welcome: false, ..set });
         std::fs::write(&file, "theme=purple\nmotion\n???").unwrap();
         assert_eq!(load(&file), Prefs::default());
         std::fs::remove_dir_all(&folder).unwrap();

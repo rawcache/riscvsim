@@ -20,6 +20,8 @@ pub fn interrupted() -> bool {
 mod sys {
     use super::{Ordering, INTERRUPTED};
     const SIGINT: i32 = 2;
+    const SIGPIPE: i32 = 13;
+    const SIG_DFL: usize = 0;
     extern "C" {
         fn signal(signum: i32, handler: usize) -> usize;
     }
@@ -30,6 +32,12 @@ mod sys {
         // SAFETY: `on_sigint` is async-signal-safe (a single atomic store).
         unsafe {
             signal(SIGINT, on_sigint as extern "C" fn(i32) as usize);
+        }
+    }
+    pub fn stop_with_reader() {
+        // SAFETY: restores the system's own handling; no Rust code runs.
+        unsafe {
+            signal(SIGPIPE, SIG_DFL);
         }
     }
 }
@@ -55,6 +63,26 @@ mod sys {
 #[cfg(not(any(unix, windows)))]
 mod sys {
     pub fn install() {}
+}
+
+/// Stop quietly when whoever reads the output goes away, as in
+/// `riscvsim run prog.s | head -5`. Rust ignores the signal for this, which
+/// turns the next `println!` into a crash. Only for commands that print and
+/// exit: the servers and the terminal app handle closed connections.
+pub fn stop_with_reader() {
+    #[cfg(unix)]
+    sys::stop_with_reader();
+    #[cfg(not(unix))]
+    {
+        let usual = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let text = info.payload().downcast_ref::<String>().map_or("", String::as_str);
+            if text.starts_with("failed printing to") {
+                std::process::exit(0);
+            }
+            usual(info);
+        }));
+    }
 }
 
 /// Route Ctrl-C to the interrupt flag instead of killing the process.

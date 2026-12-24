@@ -128,6 +128,7 @@ pub fn run(opts: Opts) -> Result<Option<ServeRequest>, String> {
         install_method,
     );
     app.xlen = if app.lang == code::Lang::Asm && crate::server::has_xlen_marker(&app.source) { 64 } else { opts.xlen };
+    crate::doctor::spawn_newer_copy_check(env!("CARGO_PKG_VERSION"), app.newer_copy.clone());
     app.boot();
 
     let screen = Screen;

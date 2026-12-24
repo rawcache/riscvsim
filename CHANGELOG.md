@@ -10,6 +10,38 @@ draft release, builds `riscvsim` for macOS (arm64, x86_64) and Linux
 checksum-verifying `install.sh`, then publishes the release. It fails
 instead of replacing an existing release or asset.
 
+## [0.4.1] - 2026-12-23
+
+### Added
+- `riscvsim run` takes C, C++ and Rust. `riscvsim run sum.c` translates the
+  program, runs it and says what `main` returned. Errors name the line in
+  your own file. A file with another ending is still read as RISC-V, with a
+  hint when it looks like another language.
+- Shift+Tab moves the keyboard between your code and the result, so you can
+  write on the left and scroll on the right without the mouse.
+- A short welcome the first time the terminal app opens, where you can pick
+  its colors. `/welcome` shows it again, and `/home` goes back to the first
+  screen.
+- The start screen says when a newer riscvsim is installed but an older copy
+  opens first. `riscvsim doctor` gives the command that removes the older one.
+
+### Changed
+- The installers are shorter to read and end in one clear next step. When
+  your terminal cannot find riscvsim yet, they show one command to paste.
+  When Homebrew already has riscvsim, they install nothing and show how to
+  update it.
+- The mouse is off in the terminal app until you turn it on with `/mouse`, so
+  selecting and copying text works as usual.
+- Ctrl+P and Ctrl+N bring back earlier commands. The up and down arrows
+  scroll.
+
+### Fixed
+- `riscvsim run prog.s | head` stops quietly instead of crashing. So does
+  every other command that prints and exits.
+- A click outside a menu in the terminal app no longer chooses anything.
+- A shared C, C++ or Rust program on the website no longer opens next to the
+  C text of another program.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

@@ -1,0 +1,24 @@
+            Welcome to riscvsim
+            Four keys are all you need.
+
+
+
+ ╭─ The keys ──────────────────────────────────────────────╮
+ │                                                         │
+ │  Enter       run the next line                          │
+ │  Shift+Tab   move between your code and the result      │
+ │  Tab         change what the result shows               │
+ │  /           see everything riscvsim can do             │
+ │                                                         │
+ │  The bottom line always shows the keys that work right  │
+ │  now.                                                   │
+ │  Type /welcome to see this again.                       │
+ │                                                         │
+ │                                                         │
+ ╰─────────────────────────────────────────────────────────╯
+
+
+
+
+
+  Enter start   ← back   Esc skip

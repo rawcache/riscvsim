@@ -16,11 +16,13 @@ See also: [architecture](architecture.md), [testing](testing.md),
 - **Not supported:** A, F, D, C and every other extension; CSR
   instructions; privileged instructions and modes; interrupts. Using one
   is an assembly error. `fence` and `fence.i` are accepted and do nothing.
-- **System calls that print, and no others.** `ecall` looks at `a7`: five
-  numbers print (see [Printing](#printing)), and any other number, also the
-  0 it starts with, ends the program. `ebreak` always ends it. Programs
+- **`ecall` prints and ends programs.** It looks at `a7`: five numbers
+  print (see [Printing](#printing)), and any other number, also the 0 it
+  starts with, ends the program. Other system calls are not supported. `ebreak` always ends it. Programs
   cannot read input, open files or ask for memory.
-- **Input is assembly source.** No ELF loading, no object files, no linker.
+- **Input is source code:** RISC-V, or the parts of C, C++ and Rust
+  [listed below](#translation-subsets). No ELF loading, no object files, no
+  linker.
 
 ## Memory and run limits
 
@@ -33,7 +35,7 @@ See also: [architecture](architecture.md), [testing](testing.md),
 
 ## When execution stops
 
-- A program finishes when it runs off the end of the instruction list or retires an `ecall` that does not print (see [Printing](#printing)). That `ecall` ends the run without a system call. An `ebreak` stops at a breakpoint.
+- A program finishes when it runs off the end of the instruction list or retires an `ecall` that does not print (see [Printing](#printing)). An `ebreak` stops at a breakpoint.
 - For a misaligned jump, check that the destination is a multiple of four bytes. Earlier instructions can finish, but the faulting jump does not write its return address.
 - For a cycle limit, check the loop counter and exit branch before increasing `--limit`. For a memory error, inspect the base register and offset on the reported line.
 
@@ -66,7 +68,9 @@ prints more than 64 KB, or when a text has no zero byte within 4 KB.
   RISC-V becomes `printf` and `putchar` when the number in `a7` is certain.
   Otherwise the translation is refused with the reason.
 
-`riscvsim run` shows the printed text above the registers. `--json` and the
+`riscvsim run` shows the printed text above the registers. For C and C++ it
+then says what `main` returned, and for Rust the number the program ended
+with, if it has one. `--json` and the
 `mcp` tools have it in the field `printed`.
 
 ## Resource limits

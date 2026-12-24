@@ -48,6 +48,8 @@ by path.
 
 - `main.rs` parses arguments; `run.rs`, `demo.rs`, `tui/`, `server.rs`,
   `doctor.rs`, `completions.rs` implement the commands.
+- `run.rs` translates a C, C++ or Rust file with the same code as the tui,
+  and turns the lines in its messages back into lines of that file.
 - `tui/code.rs` is where the tui meets the other languages: it compiles C,
   C++ and Rust with the engine, translates between them, rewrites refusals in
   plain words, and reads variables from the stack.
@@ -55,6 +57,10 @@ by path.
   app translates it when the typing stops, and keeps the last version that
   worked on the right. Unsaved work is copied to `riscvsim/unsaved-work` in
   the config folder (`tui/prefs.rs`) until something is saved.
+- In the tui the keyboard is in one of three places (`Side` in
+  `tui/app.rs`): stepping, the code on the left, or the result on the right.
+  `Shift+Tab` moves between them and `Esc` returns to stepping. Without a
+  change to the text, none of this moves the program.
 - `explain.rs` turns a pipeline snapshot into the plain-English line shown
   for each cycle.
 - `term.rs` decides color, Unicode and width once per process; `diag.rs`

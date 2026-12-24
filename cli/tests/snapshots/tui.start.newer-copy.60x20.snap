@@ -1,0 +1,20 @@
+            riscvsim
+            Watch a processor run your code
+            version 0.4.1
+            A newer riscvsim (9.0.0) is installed, but this
+            one opens first. /doctor shows how to fix it.
+
+
+
+
+
+
+
+ ╭─ What would you like to do? ───────────────────────────╮
+ │  Pick one to begin.                                    │
+ │  ❯ Step through an example  start here if you are new  │
+ │    Write my own code        typed here or pasted       │
+ │    Open a file              from this folder           │
+ │    Browse all commands      everything it can do       │
+ ╰────────────────────────────────────────────────────────╯
+  ↑ ↓ choose   Enter confirm   Esc close

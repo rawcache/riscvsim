@@ -24,6 +24,7 @@ pub const COMMANDS: &[Command] = &[
     command("finish", "jump to the answer"),
     command("restart", "go back to the start"),
     with("speed", "slow, normal or fast", "slow, normal or fast"),
+    command("home", "back to the start screen"),
     command("keys", "every key on one page"),
 ];
 
@@ -44,6 +45,7 @@ pub const MORE: &[Command] = &[
     with("motion", "turn movement on or off", "on or off"),
     with("mouse", "click, or select text", "on or off"),
     command("serve", "open it in a browser"),
+    command("welcome", "the first pages again"),
     command("version", "the installed version"),
     command("doctor", "check the installation"),
     command("quit", "leave riscvsim"),

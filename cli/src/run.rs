@@ -5,6 +5,7 @@ use crate::diag::Diagnostic;
 use crate::machine::Machine as Loaded;
 use crate::progress::{self, Status};
 use crate::term::{self, group_thousands, Paint};
+use crate::tui::code::{self, Built, Lang};
 use sim_engine::{Pipeline, Pipeline64};
 use std::process::ExitCode;
 
@@ -93,6 +94,8 @@ impl_machine!(Pipeline64, 64);
 pub struct RunOpts {
     pub path: String,
     pub xlen: u32,
+    /// `--xlen` was given, so no other width will do.
+    pub xlen_given: bool,
     pub verbose: bool,
     pub limit: u64,
     /// `--watch REG`: register number to show live on the status line.
@@ -320,15 +323,87 @@ pub fn cmd(opts: RunOpts) -> ExitCode {
 /// Run in-memory source (`riscvsim demo`, or a file already read).
 pub fn cmd_source(name: &str, source: &str, opts: &RunOpts) -> ExitCode {
     match crate::machine::build(source, opts.xlen) {
-        Ok(a) => {
-            let n = a.listing.len();
-            match a.machine {
-                Loaded::Rv32(m) => execute(m, n, name, opts),
-                Loaded::Rv64(m) => execute(m, n, name, opts),
-            }
-        }
+        Ok(a) => start(a, name, None, opts),
         Err(errs) => {
             print_diagnostics(&opts.path, source, &errs);
+            if let (None, Some((line, _))) = (Lang::of_file(&opts.path), errs.first()) {
+                if let Some(lang) = code::mistaken(source, *line) {
+                    eprintln!("This looks like {0}. Name the file .{1} to run it as {0}.", lang.name(), lang.ending());
+                }
+            }
+            ExitCode::from(crate::EXIT_ASSEMBLY)
+        }
+    }
+}
+
+fn start(a: crate::machine::Assembled, name: &str, from: Option<&Compiled>, opts: &RunOpts) -> ExitCode {
+    let n = a.listing.len();
+    match a.machine {
+        Loaded::Rv32(m) => execute(m, n, name, from, opts),
+        Loaded::Rv64(m) => execute(m, n, name, from, opts),
+    }
+}
+
+/// A C, C++ or Rust program and the RISC-V it became.
+pub struct Compiled {
+    pub lang: Lang,
+    pub built: Built,
+    /// The program hands back a number when it ends.
+    returns: bool,
+}
+
+impl Compiled {
+    /// Translate `source`. Without `--xlen`, a program that needs 64-bit
+    /// registers gets them, as in the terminal app. An error is the one
+    /// `riscvsim translate` gives: the line of `source`, and what is wrong.
+    pub fn new(lang: Lang, source: &str, opts: &RunOpts) -> Result<Self, (usize, String)> {
+        let built = if opts.xlen_given { code::compile(lang, source, opts.xlen) } else { code::build(lang, source, opts.xlen) };
+        let built = built.map_err(|error| {
+            let to = if opts.xlen == 64 { "rv64" } else { "rv32" };
+            sim_engine::report::translate(lang.key(opts.xlen), to, source).err().unwrap_or(error)
+        })?;
+        // C and C++ only take `int main`. In Rust it is `fn main() -> i32`,
+        // or a main that calls std::process::exit.
+        let returns = lang != Lang::Rust || {
+            let bare: String = source.lines().map(|line| line.split("//").next().unwrap_or("")).collect::<Vec<_>>().join(" ");
+            let head = bare.split("fn main").nth(1).and_then(|rest| rest.split('{').next()).unwrap_or("");
+            head.contains("->") || bare.contains("process::exit(")
+        };
+        Ok(Self { lang, built, returns })
+    }
+
+    /// The line of the program that line `line` of the RISC-V came from, or
+    /// 0 when the translator added it.
+    pub fn own_line(&self, line: usize) -> usize {
+        line.checked_sub(1).and_then(|i| self.built.lines.get(i).copied().flatten()).unwrap_or(0)
+    }
+
+    fn own_message(&self, message: &str) -> String {
+        let split = message.strip_prefix("line ").and_then(|rest| rest.split_once(": "));
+        match split.and_then(|(line, rest)| Some((line.parse::<usize>().ok()?, rest))) {
+            Some((line, rest)) => match self.own_line(line) {
+                0 => rest.to_string(),
+                line => format!("line {line}: {rest}"),
+            },
+            None => message.to_string(),
+        }
+    }
+
+    /// The number the program ended with, as one sentence.
+    fn ending(&self, a0: i64) -> Option<String> {
+        self.returns.then(|| match self.lang {
+            Lang::Rust => format!("The program ended with {a0}"),
+            _ => format!("main returned {a0}"),
+        })
+    }
+}
+
+/// Run a translated program.
+pub fn cmd_compiled(compiled: &Compiled, opts: &RunOpts) -> ExitCode {
+    match crate::machine::build(&compiled.built.asm, compiled.built.xlen) {
+        Ok(a) => start(a, &display_name(&opts.path), Some(compiled), opts),
+        Err(errs) => {
+            print_diagnostics(&opts.path, &compiled.built.asm, &errs);
             ExitCode::from(crate::EXIT_ASSEMBLY)
         }
     }
@@ -399,14 +474,15 @@ pub fn printed_part(printed: &str, p: &Paint) -> String {
     }
 }
 
-fn execute<M: Machine>(mut m: M, n_instrs: usize, name: &str, opts: &RunOpts) -> ExitCode {
+fn execute<M: Machine>(mut m: M, n_instrs: usize, name: &str, from: Option<&Compiled>, opts: &RunOpts) -> ExitCode {
     let p = Paint::new();
     let dot = p.dot();
     let isa = if M::XLEN == 64 { "RV64IM" } else { "RV32IM" };
     println!(
-        "{} {} {dot} {} {dot} {}",
+        "{} {}{} {dot} {} {dot} {}",
         p.ok_mark(),
         p.bold(name),
+        from.map(|c| format!(" {dot} {}", c.lang.name())).unwrap_or_default(),
         plural(n_instrs as u64, "instruction"),
         p.gray(&format!("{isa} 5-stage pipeline")),
     );
@@ -464,10 +540,18 @@ fn execute<M: Machine>(mut m: M, n_instrs: usize, name: &str, opts: &RunOpts) ->
     if opts.verbose {
         println!();
     }
-    let outcome = outcome.unwrap_or_else(|| halt_outcome(&m));
+    let mut outcome = outcome.unwrap_or_else(|| halt_outcome(&m));
+    if let (Outcome::Fault(message), Some(c)) = (&mut outcome, from) {
+        *message = c.own_message(message);
+    }
 
     let final_regs = m.regs();
     print!("{}", printed_part(&m.printed(), &p));
+    if matches!(outcome, Outcome::Complete) {
+        if let Some(ending) = from.and_then(|c| c.ending(signed(final_regs[10], M::XLEN))) {
+            println!("{ending}\n");
+        }
+    }
     for line in register_table(&initial, &final_regs, M::XLEN, &p) {
         println!("{line}");
     }

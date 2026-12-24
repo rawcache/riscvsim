@@ -1,0 +1,40 @@
+            factorial.c                                                                                 cycle 4 of 145
+            C, 41 instructions                                                                ━━━━━━━━━━━━━━━━━━━━━━━━
+            line 9
+
+
+ ╭─ C ──────────────────────────────────────────────────────╮ ╭─ RISC-V ─ Registers ─ Memory ─────────────────────────╮
+ │                                                          │ │                                                       │
+ │    1  // A function that calls itself: 5 * 4 * 3 * 2 *…  │ │   call  factorial                                     │
+ │    2  int factorial(int n) {                             │ │   lw    t0, 4(sp)                                     │
+ │    3      if (n <= 1) {                                  │ │   mv    t1, a0                                        │
+ │    4          return 1;                                  │ │   mul   t0, t0, t1                                    │
+ │    5      }                                              │ │   mv    a0, t0                                        │
+ │    6      return n * factorial(n - 1);                   │ │   j     factorial_ret                                 │
+ │    7  }                                                  │ │   li    a0, 0                                         │
+ │    8                                                     │ │   lw    ra, 0(sp)                                     │
+ │ ❯  9  int main() {                                       │ │   addi  sp, sp, 48                                    │
+ │   10      return factorial(5);                           │ │   ret                                                 │
+ │   11  }                                                  │ │ ❯ addi  sp, sp, -32                                   │
+ │                                                          │ │   sw    ra, 0(sp)                                     │
+ │                                                          │ │   li    t0, 5                                         │
+ │                                                          │ │   mv    a0, t0                                        │
+ │                                                          │ │   call  factorial                                     │
+ │                                                          │ │   mv    t0, a0                                        │
+ │                                                          │ │   mv    a0, t0                                        │
+ │                                                          │ │   j     main_ret                                      │
+ │                                                          │ │   li    a0, 0                                         │
+ │                                                          │ │   lw    ra, 0(sp)                                     │
+ ╰──────────────────────────────────────────────────────────╯ ╰───────────────────────────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │  Fetch               → Decode              → Execute             → Memory              → Write back                │
+ │  addi sp, sp, -32      empty                 empty                 call main             empty                     │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+    The processor fetches addi, the right instruction this time.
+
+
+ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Esc done   Shift+Tab code   ↑ ↓ scroll   ← → switch view   Enter next line

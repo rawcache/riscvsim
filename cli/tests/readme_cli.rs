@@ -36,13 +36,17 @@ fn demo_piped() -> String {
 /// The README's sum.s (run D2, Quick start).
 const SUM_S: &str = "addi t0, zero, 10\naddi t1, zero, 20\nadd t2, t0, t1\n";
 
-/// Runs riscvsim with `args` in a fresh folder holding sum.s; stdout and exit code.
+/// The README's sum.c, the same sum in C.
+const SUM_C: &str = "int main() {\n    int a = 10;\n    int b = 20;\n    return a + b;\n}\n";
+
+/// Runs riscvsim with `args` in a fresh folder holding sum.s and sum.c; stdout and exit code.
 fn run_sum(args: &[&str]) -> (String, i32) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("riscvsim-readme-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("sum.s"), SUM_S).unwrap();
+    std::fs::write(dir.join("sum.c"), SUM_C).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_riscvsim"))
         .args(args)
         .current_dir(&dir)
@@ -69,6 +73,15 @@ fn quick_start_blocks_are_the_real_output() {
     assert_eq!(code, 0, "riscvsim run sum.s should pass");
     let shown = format!("```sh\nriscvsim run sum.s\n```\n\n```text\n{}\n```", out.trim_end());
     assert!(text.contains(&shown), "README block for `riscvsim run sum.s` differs from the real output:\n{out}");
+    // Run 16: the same program in C, down to what main returned.
+    assert!(text.contains(&format!("```c\n{SUM_C}```")), "README must show sum.c as:\n{SUM_C}");
+    let (out, code) = run_sum(&["run", "sum.c"]);
+    assert_eq!(code, 0, "riscvsim run sum.c should pass");
+    let top = out.lines().take(3).collect::<Vec<_>>().join("\n");
+    assert!(top.ends_with("main returned 30"), "{out}");
+    let shown = format!("```sh\nriscvsim run sum.c\n```\n\nThe output starts with the answer, and the registers follow:\n\n```text\n{top}\n```");
+    assert!(text.contains(&shown), "README block for `riscvsim run sum.c` differs from the real output:\n{out}");
+    assert!(text.contains("`.cpp` and `.rs` files work the same way."));
     // Run 13: the README shows what --expect adds, which is the last line.
     let (out, code) = run_sum(&["run", "sum.s", "--expect", "t2=30"]);
     assert_eq!(code, 0, "riscvsim run sum.s --expect t2=30 should pass");

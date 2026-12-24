@@ -47,6 +47,9 @@ const fn tone(dark: u32, indexed: u8, light: u32, basic: (Color, Color)) -> Tone
 pub const GREEN: Tone = tone(0x57d37a, 78, 0x157a3a, (Color::Green, Color::Green));
 /// Text on a filled label.
 pub const ON_GREEN: Tone = tone(0x07210f, 16, 0xffffff, (Color::Black, Color::White));
+/// Plain text on a filled row. `/theme light` can be used in a dark window,
+/// where the terminal's own text would be white on white.
+pub const ON_ROW: Tone = tone(0xe6e8eb, 255, 0x14181d, (Color::White, Color::Black));
 /// The filled current row, and the selected choice.
 pub const ROW: Tone = tone(0x2a2f38, 236, 0xe9edf3, (Color::Black, Color::White));
 /// Behind open tabs and popup titles.

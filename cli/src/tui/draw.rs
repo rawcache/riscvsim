@@ -7,7 +7,7 @@
 //! keys that work now. Popups sit at the bottom, over the pipeline and the
 //! input; the panels above shrink to make room, so none is ever cut off.
 
-use super::app::{Act, App, Gate, Hit, Popup, View};
+use super::app::{Act, App, Gate, Hit, Intro, Popup, Side, View, INTRO_THEMES};
 use super::code::Lang;
 use super::commands::{COMMANDS, MORE};
 use super::logo::{self, Fill};
@@ -16,6 +16,7 @@ use super::theme::{self, Th, Tone, GREEN, LINE, ROW, SOFT};
 use crate::explain::{self, Kind};
 use crate::machine::{self, StageState};
 use crate::term::{char_width, text_width, wrap, wrap_at_most};
+use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -133,10 +134,35 @@ fn title(th: &Th, text: &str) -> Span<'static> {
     Span::styled(format!(" {text} "), th.strong())
 }
 
+/// The title of the side `side`. It is bold, except while the other side has
+/// the keyboard. Without color a mark shows which one does.
+fn side_title(th: &Th, text: &str, style: Style, side: Side, keyboard: Side) -> Span<'static> {
+    let mark = if side == keyboard && !th.color { "> " } else { "" };
+    let style = if side == keyboard || keyboard == Side::Stepping { style } else { style.remove_modifier(Modifier::BOLD) };
+    Span::styled(format!(" {mark}{text} "), style)
+}
+
 pub fn draw(f: &mut Frame, app: &mut App) {
     draw_frame(f, app);
+    let th = Th { color: app.caps.color, unicode: app.caps.unicode, depth: app.depth, light: app.light() };
+    readable_rows(f, &th);
     if !app.caps.unicode {
         ascii_fallback(f);
+    }
+}
+
+/// Text in the terminal's own color gets one that can be read where the row
+/// behind it is filled.
+fn readable_rows(f: &mut Frame, th: &Th) {
+    if !th.color {
+        return;
+    }
+    let filled = [ROW, theme::YELLOW_ROW, theme::RED_ROW, theme::LABEL].map(|tone| th.color(tone));
+    let text = th.color(theme::ON_ROW);
+    for cell in &mut f.buffer_mut().content {
+        if cell.fg == ratatui::style::Color::Reset && filled.contains(&cell.bg) {
+            cell.fg = text;
+        }
     }
 }
 
@@ -176,13 +202,19 @@ fn draw_frame(f: &mut Frame, app: &mut App) {
         return;
     }
 
+    if let Some(intro) = app.intro {
+        draw_intro(f, app, &th, intro);
+        draw_footer(f, app, &th, area.height - 1);
+        return;
+    }
+
     let input = area.height - INPUT_ROWS;
     let popup = app.popup();
     let commands = !app.help_open && popup.is_none() && !app.suggestions().is_empty();
     // Popups end above the keys, everything else above the input.
     let end = area.height - if area.height >= SHORT { 2 } else { 1 };
     let top = if app.help_open {
-        draw_keys(f, &th, end)
+        draw_keys(f, app, &th, end)
     } else if let Some(popup) = popup {
         draw_popup(f, app, &th, popup, end)
     } else if commands {
@@ -206,29 +238,114 @@ fn draw_frame(f: &mut Frame, app: &mut App) {
 // ---------------------------------------------------------------------------
 
 fn draw_logo(f: &mut Frame, th: &Th, fills: [Fill; 4]) {
-    for (row, level) in fills.into_iter().enumerate() {
-        let (x, w) = logo::bar(row as u16);
+    draw_logo_at(f, th, fills, 0, 1);
+}
+
+/// The logo from column `left`, `size` times as wide and as high.
+fn draw_logo_at(f: &mut Frame, th: &Th, fills: [Fill; 4], left: u16, size: u16) {
+    for y in 0..logo::ROWS * size {
+        let (x, w) = logo::bar(y / size);
+        let (x, w) = (left + x * size, w * size);
         if !(th.color && th.unicode) {
-            put(f, x, row as u16, w, "#".repeat(w as usize));
+            put(f, x, y, w, "#".repeat(w as usize));
             continue;
         }
-        let tone = match level {
+        let tone = match fills[usize::from(y / size)] {
             Fill::Level(level) => theme::LOGO[level],
             Fill::Yellow => theme::YELLOW,
         };
-        fill(f, x, row as u16, w, th.bg(tone));
+        fill(f, x, y, w, th.bg(tone));
+    }
+}
+
+/// The logo's colors on the first screens: one pass after the launch.
+fn first_fills(app: &App) -> [Fill; 4] {
+    if app.prefs.motion {
+        logo::launch(app.clock.now().duration_since(app.launched))
+    } else {
+        logo::fills(0, false, false)
+    }
+}
+
+/// The rows inside the panel of a first-time page. Both pages have the same,
+/// so that nothing jumps between them.
+const INTRO_ROWS: u16 = 11;
+
+/// The first-time pages: the colors, then the keys.
+fn draw_intro(f: &mut Frame, app: &mut App, th: &Th, intro: Intro) {
+    let Rect { width, height, .. } = f.area();
+    let big = width >= SIDE_BY_SIDE && height >= SHORT;
+    // The big logo ends at column 16, and the text has one row above it.
+    let (x, y, end) = if big { (19, 2, 2 * logo::ROWS) } else { (logo::TEXT_COLUMN, 0, logo::ROWS) };
+    draw_logo_at(f, th, first_fills(app), if big { 2 } else { 0 }, if big { 2 } else { 1 });
+    let room = width - x;
+    put(f, x, y, room, Line::from(vec![Span::raw("Welcome to "), Span::styled("riscvsim", th.strong())]));
+    let about = if intro.page == 1 {
+        "Write code and watch a processor run it, one step at a time."
+    } else {
+        "Four keys are all you need."
+    };
+    for (i, line) in wrap(about, room as usize - 1).into_iter().enumerate() {
+        put(f, x, y + 1 + i as u16, room, line);
+    }
+
+    let area = Rect::new(1, end + 1, width - 1, INTRO_ROWS + 2);
+    let name = if intro.page == 1 { "Which colors look right?" } else { "The keys" };
+    panel(f, th, area, LINE, Some(title(th, name)));
+    let mut y = area.y + 2;
+    if intro.page == 1 {
+        for (at, (_, name)) in INTRO_THEMES.iter().enumerate() {
+            draw_choice(f, app, th, area, y, Choice { name, what: "", column: 0, act: Act::Choice(at), selected: at == intro.sel });
+            y += 1;
+        }
+        draw_preview(f, th, area, y + 1);
+        return;
+    }
+    let keys = [
+        ("Enter", "run the next line"),
+        ("Shift+Tab", "move between your code and the result"),
+        ("Tab", "change what the result shows"),
+        ("/", "see everything riscvsim can do"),
+    ];
+    for (key, what) in keys {
+        put(f, area.x + 3, y, area.width - 4, Line::from(vec![Span::styled(format!("{key:<12}"), th.strong()), Span::raw(what)]));
+        y += 1;
+    }
+    y += 1;
+    for text in ["The bottom line always shows the keys that work right now.", "Type /welcome to see this again."] {
+        for line in wrap(text, area.width as usize - 5) {
+            put(f, area.x + 3, y, area.width - 4, line);
+            y += 1;
+        }
+    }
+}
+
+/// A small program with its second line running, in the colors of the app.
+fn draw_preview(f: &mut Frame, th: &Th, area: Rect, y: u16) {
+    for (i, code) in ["int a = 5;", "int b = a + 7;"].into_iter().enumerate() {
+        let (y, here) = (y + i as u16, i == 1);
+        let (mark, style) = if here { (th.sym("❯", ">"), th.fg(GREEN).add_modifier(Modifier::BOLD)) } else { (" ", th.fg(SOFT)) };
+        let mut line = vec![Span::styled(format!("{mark} {}  ", i + 1), style)];
+        line.extend(line_spans(code, Lang::C, th));
+        put(f, area.x + 3, y, area.width - 4, Line::from(line));
+        if here {
+            fill(f, area.x + 1, y, area.width - 2, th.bg(ROW));
+        }
+    }
+    for (i, (name, value)) in [("t0", "5"), ("t1", "12")].into_iter().enumerate() {
+        let (y, now) = (y + 3 + i as u16, i == 1);
+        let style = if now { th.fg(GREEN).add_modifier(Modifier::BOLD) } else { Style::new() };
+        put(f, area.x + 5, y, area.width - 6, Line::from(vec![Span::styled(format!("{name:<5}"), th.fg(theme::REGISTERS)), Span::styled(value, style)]));
+        if now {
+            fill(f, area.x + 1, y, area.width - 2, th.bg(ROW));
+        }
     }
 }
 
 /// The start screen: what riscvsim is, above the first question.
 fn draw_start(f: &mut Frame, app: &App, th: &Th, limit: u16) {
     let Rect { width, height, .. } = f.area();
-    let fills = if app.prefs.motion {
-        logo::launch(app.clock.now().duration_since(app.launched))
-    } else {
-        logo::fills(0, false, false)
-    };
-    draw_logo(f, th, fills);
+    draw_logo(f, th, first_fills(app));
     let x = logo::TEXT_COLUMN;
     let room = width - x - 1;
     put(f, x, 0, room, Span::styled("riscvsim", th.strong()));
@@ -241,7 +358,16 @@ fn draw_start(f: &mut Frame, app: &App, th: &Th, limit: u16) {
     }
     put(f, x, 2, room, Line::from(version));
 
+    // Beside the logo's last row, and below it when the window is narrow.
+    let hidden = app.newer_copy.lock().ok().and_then(|slot| slot.clone()).map_or_else(Vec::new, |newer| {
+        wrap(&format!("A newer riscvsim ({newer}) is installed, but this one opens first. /doctor shows how to fix it."), room as usize)
+    });
+    for (i, line) in hidden.iter().enumerate() {
+        put(f, x, 3 + i as u16, room, line.clone());
+    }
+
     let top = if height >= SHORT { 5 } else { 4 };
+    let top = if hidden.is_empty() { top } else { top.max(4 + hidden.len() as u16) };
     let steps = STAGES.len() as u16;
     let room = limit.saturating_sub(top);
     let mut about = wrap("Every instruction goes through these five steps. riscvsim shows you each one.", width as usize - 6);
@@ -481,6 +607,11 @@ fn draw_body(f: &mut Frame, app: &mut App, th: &Th, top: u16, end: u16) {
         draw_view(f, app, th, Rect::new(left + 2, top, width - left - 3, rows));
         return;
     }
+    if rows < 6 && app.on_result() {
+        // There is room for one side, and the keyboard is on this one.
+        draw_view(f, app, th, Rect::new(1, top, width - 2, rows));
+        return;
+    }
     let lines = app.source.lines().count() as u16;
     let program = if rows < 6 { rows } else { (lines + 2).min(rows.div_ceil(2)).max(rows.saturating_sub(18)).max(3) };
     draw_source(f, app, th, Rect::new(1, top, width - 2, program));
@@ -571,7 +702,8 @@ fn code_spans(code: &str, th: &Th) -> Vec<Span<'static>> {
 fn draw_source(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
     let name = if app.lang == Lang::Asm && app.xlen == 64 { "RISC-V 64-bit" } else { app.lang.name() };
     let typing = app.typing();
-    panel(f, th, area, if typing { SOFT } else { LINE }, Some(title(th, name)));
+    let name = side_title(th, name, th.strong(), Side::Code, app.keyboard());
+    panel(f, th, area, if typing { SOFT } else { LINE }, Some(name));
     if typing {
         let label = " editing ";
         let w = label.len() as u16;
@@ -754,28 +886,34 @@ fn part_of(spans: &[Span<'static>], from: usize, to: usize) -> Vec<Span<'static>
 /// The view beside the program: its tabs in the border, then registers,
 /// memory or the log.
 fn draw_view(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
-    panel(f, th, area, LINE, None);
+    let keyboard = app.keyboard();
+    panel(f, th, area, if keyboard == Side::Result { SOFT } else { LINE }, None);
     let mut x = area.x + 2;
     // The open view comes first. Tab goes through them in a fixed order.
     let mut tabs = app.views();
     tabs.sort_by_key(|view| *view != app.view);
     for view in tabs {
-        let label = match view {
-            View::Code(lang) => format!(" {} ", lang.name()),
-            View::Registers => " Registers ".into(),
-            View::Memory => " Memory ".into(),
-            View::Output => " Output ".into(),
-            View::Log => " Log ".into(),
+        let name = match view {
+            View::Code(lang) => lang.name(),
+            View::Registers => "Registers",
+            View::Memory => "Memory",
+            View::Output => "Output",
+            View::Log => "Log",
         };
-        if x + text_width(&label) as u16 + 2 > area.right() {
+        let label = if app.view == view {
+            side_title(th, name, th.tab(), Side::Result, keyboard)
+        } else {
+            Span::styled(format!(" {name} "), th.fg(SOFT))
+        };
+        let w = text_width(&label.content) as u16;
+        if x + w + 2 > area.right() {
             break;
         }
-        let w = text_width(&label) as u16;
-        let mut style = if app.view == view { th.tab() } else { th.fg(SOFT) };
+        let mut style = label.style;
         if app.view != view && app.hover == Some(Act::Show(view)) {
             style = style.add_modifier(Modifier::UNDERLINED);
         }
-        put(f, x, area.y, w, Span::styled(label, style));
+        put(f, x, area.y, w, Span::styled(label.content, style));
         app.hits.push(Hit { rect: Rect::new(x, area.y, w, 1), act: Act::Show(view) });
         x += w + 1;
     }
@@ -800,6 +938,7 @@ fn draw_code(f: &mut Frame, app: &mut App, th: &Th, area: Rect, rows: &[(Vec<Spa
     let last_top = rows.len().saturating_sub(height);
     let marked = rows.iter().position(|(_, marked)| *marked);
     let top = app.code_scroll.unwrap_or_else(|| marked.map_or(0, |at| at.saturating_sub(height / 2))).min(last_top);
+    app.code_rows = (top, last_top);
     if app.code_scroll.is_some() {
         app.code_scroll = Some(top);
     }
@@ -1040,6 +1179,7 @@ fn draw_output(f: &mut Frame, app: &mut App, th: &Th, area: Rect) {
     let last_top = rows.len().saturating_sub(height);
     // The end is the newest part. Scrolling starts from there.
     let top = app.code_scroll.map_or(last_top, |top| top.min(last_top));
+    app.code_rows = (top, last_top);
     if app.code_scroll.is_some() {
         app.code_scroll = Some(top);
     }
@@ -1261,74 +1401,120 @@ fn key_style(app: &App, th: &Th, act: Act) -> Style {
     style
 }
 
-type Hint = (&'static str, &'static str, Option<Act>);
+/// A key, what it does, and what a click on it does. In a narrow window the
+/// ones with a number go, 1 first. The keys page has them.
+type Hint = (&'static str, &'static str, Option<Act>, u8);
+
+/// What Enter does to the program, when it does something.
+fn enter_hint(app: &App) -> Option<Hint> {
+    let what = match app.can_step() {
+        _ if app.halted() => "start over",
+        true if app.steps_by_line() => "next line",
+        true => "step",
+        false => return None,
+    };
+    Some(("Enter", what, Some(Act::Step), 0))
+}
 
 /// The keys that do something right now, most useful first.
-fn footer_hints(app: &App, th: &Th) -> Vec<Hint> {
-    let choose = (th.sym("↑ ↓", "Up Down"), "choose", None);
-    let close = ("Esc", "close", Some(Act::Cancel));
+fn footer_hints(app: &mut App, th: &Th) -> Vec<Hint> {
+    let arrows = th.sym("↑ ↓", "Up Down");
+    let choose = (arrows, "choose", None, 0);
+    let close = ("Esc", "close", Some(Act::Cancel), 0);
+    let key = |code| Some(Act::Key(code));
+    if let Some(intro) = app.intro {
+        let skip = ("Esc", "skip", key(KeyCode::Esc), 0);
+        if intro.page == 1 {
+            return vec![choose, ("Enter", "continue", key(KeyCode::Enter), 0), skip];
+        }
+        let mut hints = vec![("Enter", "start", key(KeyCode::Enter), 0)];
+        if app.caps.color {
+            hints.push((th.sym("←", "<-"), "back", key(KeyCode::Left), 0));
+        }
+        hints.push(skip);
+        return hints;
+    }
     if app.help_open {
-        return vec![("Esc", "close", Some(Act::Help))];
+        return vec![("Esc", "close", Some(Act::Help), 0)];
     }
     if app.popup() == Some(Popup::Examples) {
-        return vec![choose, ("Enter", "open", Some(Act::Choice(app.popup_sel))), ("Tab", "language", None), close];
+        return vec![choose, ("Enter", "open", Some(Act::Choice(app.popup_sel)), 0), ("Tab", "language", None, 0), close];
     }
     if app.popup().is_some() {
-        return vec![choose, ("Enter", "confirm", Some(Act::Choice(app.popup_sel))), close];
+        return vec![choose, ("Enter", "confirm", Some(Act::Choice(app.popup_sel)), 0), close];
     }
     if app.naming {
-        return vec![("Enter", "save", Some(Act::Submit)), ("Esc", "cancel", Some(Act::Cancel))];
-    }
-    if app.writing {
-        return vec![("Esc", "done", Some(Act::StopWriting)), ("Tab", "next view", Some(Act::NextView)), ("Ctrl+S", "save", Some(Act::Save))];
+        return vec![("Enter", "save", Some(Act::Submit), 0), ("Esc", "cancel", Some(Act::Cancel), 0)];
     }
     if !app.command_input.is_empty() {
         return if !app.suggestions().is_empty() {
-            vec![choose, ("Enter", "use it", Some(Act::Submit)), close, ("Type", "to filter", None)]
+            vec![choose, ("Enter", "use it", Some(Act::Submit), 0), close, ("Type", "to filter", None, 0)]
         } else if app.command_input.starts_with('/') {
-            vec![("Enter", "confirm", Some(Act::Submit)), close]
+            vec![("Enter", "confirm", Some(Act::Submit), 0), close]
         } else {
-            vec![("Enter", "add it and run", Some(Act::Submit)), ("Esc", "cancel", Some(Act::Cancel))]
+            vec![("Enter", "add it and run", Some(Act::Submit), 0), ("Esc", "cancel", Some(Act::Cancel), 0)]
         };
+    }
+    let done = ("Esc", "done", Some(Act::StopWriting), 0);
+    match app.keyboard() {
+        Side::Code => {
+            return vec![
+                done,
+                ("Shift+Tab", "result", key(KeyCode::BackTab), 0),
+                ("Tab", "next view", Some(Act::NextView), 0),
+                ("Ctrl+S", "save", Some(Act::Save), 0),
+            ];
+        }
+        Side::Result => {
+            let mut hints = vec![
+                done,
+                ("Shift+Tab", "code", key(KeyCode::BackTab), 0),
+                (arrows, "scroll", None, 3),
+                (th.sym("← →", "<- ->"), "switch view", None, 2),
+            ];
+            hints.extend(enter_hint(app).map(|(key, what, ..)| (key, what, Some(Act::Key(KeyCode::Enter)), 1)));
+            if app.usable() {
+                hints.push(("/use", " edit this version", None, 0));
+            }
+            return hints;
+        }
+        Side::Stepping => {}
     }
     let mut hints = Vec::new();
     if app.running {
-        hints.push(("Space", "pause", Some(Act::RunPause)));
+        hints.push(("Space", "pause", Some(Act::RunPause), 0));
     } else {
-        if app.halted() {
-            hints.push(("Enter", "start over", Some(Act::Step)));
-        } else if app.can_step() && app.steps_by_line() {
-            hints.push(("Enter", "next line", Some(Act::Step)));
-            hints.push((th.sym("→", "->"), "one cycle", Some(Act::Cycle)));
-        } else if app.can_step() {
-            hints.push(("Enter", "step", Some(Act::Step)));
+        hints.extend(enter_hint(app));
+        if app.can_step() && app.steps_by_line() {
+            hints.push((th.sym("→", "->"), "one cycle", Some(Act::Cycle), 1));
         }
         if app.can_step_back() && !app.halted() {
-            hints.push((th.sym("←", "<-"), "back", Some(Act::Back)));
+            hints.push((th.sym("←", "<-"), "back", Some(Act::Back), 4));
         }
         if app.assembled() {
-            hints.push(("Space", if app.halted() { "replay" } else { "play" }, Some(Act::RunPause)));
+            hints.push(("Space", if app.halted() { "replay" } else { "play" }, Some(Act::RunPause), 3));
         }
     }
-    hints.push(("Tab", "next view", Some(Act::NextView)));
-    hints.push(("/", "commands", Some(Act::Browse)));
+    hints.push(("Shift+Tab", "edit", key(KeyCode::BackTab), 0));
+    hints.push(("Tab", "next view", Some(Act::NextView), 2));
+    hints.push(("/", "commands", Some(Act::Browse), 0));
     hints
 }
 
 fn draw_footer(f: &mut Frame, app: &mut App, th: &Th, y: u16) {
     let width = f.area().width;
     let mut hints = footer_hints(app, th);
-    let length = |hints: &[Hint]| hints.iter().map(|(k, w, _)| (text_width(k) + 1 + text_width(w)) as u16).sum::<u16>();
-    // In a narrow window the least needed keys go. The keys page has them.
-    while hints.len() > 2 && 2 + length(&hints) + 2 * (hints.len() as u16 - 1) >= width {
-        hints.remove(hints.len() - 2);
+    let length = |hints: &[Hint]| hints.iter().map(|(k, w, ..)| (text_width(k) + 1 + text_width(w)) as u16).sum::<u16>();
+    while 2 + length(&hints) + 2 * (hints.len() as u16 - 1) > width {
+        let Some(least) = hints.iter().map(|hint| hint.3).filter(|order| *order > 0).min() else { break };
+        hints.retain(|hint| hint.3 != least);
     }
     let words = length(&hints);
     let gaps = hints.len() as u16 - 1;
     // Tighter gaps in a narrow window.
-    let gap = (2..=3).rev().find(|g| 2 + words + g * gaps < width).unwrap_or(1);
+    let gap = (2..=3).rev().find(|g| 2 + words + g * gaps <= width).unwrap_or(1);
     let mut x = 2;
-    for (key, what, act) in hints {
+    for (key, what, act, _) in hints {
         let style = act.map_or(th.strong(), |act| key_style(app, th, act));
         let w = (text_width(key) + 1 + text_width(what)) as u16;
         put(f, x, y, w, Line::from(vec![Span::styled(key, style), Span::styled(format!(" {what}"), th.fg(SOFT))]));
@@ -1479,39 +1665,52 @@ fn draw_commands(f: &mut Frame, app: &mut App, th: &Th, end: u16) -> u16 {
     area.y
 }
 
-/// Every key, and what it does, in two columns. `tight` puts related keys
-/// on one row, where there is little room.
-fn key_lines(th: &Th, tight: bool) -> Vec<(&'static str, &'static str)> {
+/// Every key, and what it does, in two columns. `side`: the columns are
+/// wide. `tight` puts related keys on one row, where there is little room.
+fn key_lines(th: &Th, side: bool, tight: bool) -> Vec<(&'static str, &'static str)> {
+    let arrows = th.sym("↑ ↓", "Up Down");
     let mut keys = vec![
         ("Enter", "step, next line"),
         (th.sym("← →", "<- ->"), "one cycle"),
         ("Space", "play or pause"),
         ("Tab", "next view"),
-        ("Shift+Tab", "view before"),
-        ("PgUp PgDn", "scroll"),
-        (th.sym("↑ ↓", "Up Down"), "earlier input"),
-        ("/", "commands"),
-        ("?", "this page"),
-        ("Esc", "close, or done"),
-        ("Ctrl+S", "save"),
+        ("Shift+Tab", if side { "between code and result" } else { "code or result" }),
     ];
     keys.extend(if tight {
-        vec![("Ctrl+Z", "undo typing, Ctrl+Y redo"), ("Ctrl+U", "clear, Ctrl+W one word")]
+        vec![(arrows, "scroll, PgUp PgDn more")]
     } else {
-        vec![("Ctrl+Z", "undo typing"), ("Ctrl+Y", "redo typing"), ("Ctrl+U", "clear input"), ("Ctrl+W", "delete word")]
+        vec![(arrows, "scroll"), ("PgUp PgDn", "scroll a page"), ("Home End", "go to the ends")]
+    });
+    keys.extend([("/", "commands"), ("?", "this page"), ("Esc", "close, or done"), ("Ctrl+S", "save")]);
+    keys.extend(if tight {
+        vec![
+            ("Ctrl+P", "last input, Ctrl+N next"),
+            ("Ctrl+Z", "undo typing, Ctrl+Y redo"),
+            ("Ctrl+U", "clear, Ctrl+W one word"),
+        ]
+    } else {
+        vec![
+            ("Ctrl+P", "earlier input"),
+            ("Ctrl+N", "later input"),
+            ("Ctrl+Z", "undo typing"),
+            ("Ctrl+Y", "redo typing"),
+            ("Ctrl+U", "clear input"),
+            ("Ctrl+W", "delete word"),
+        ]
     });
     keys.push(("Ctrl+C", "quit"));
     keys
 }
 
-/// How to select text while riscvsim uses the mouse.
-const SELECTING: &str = "To select text, hold Fn in Terminal, Option in iTerm2, or Shift in most others.";
+/// How to copy, when the mouse selects text and when riscvsim uses it.
+const COPYING: &str = "Select text with the mouse, or type /copy.";
+const COPYING_WITH_CLICKS: &str = "Hold Shift, Option or Fn to select text, or type /copy.";
 
 /// The keys, and the commands the panel leaves out. Returns its first row.
-fn draw_keys(f: &mut Frame, th: &Th, end: u16) -> u16 {
+fn draw_keys(f: &mut Frame, app: &App, th: &Th, end: u16) -> u16 {
     let Rect { width, height, .. } = f.area();
     let side = width >= SIDE_BY_SIDE && height >= SHORT;
-    let keys = key_lines(th, side && height < 32);
+    let keys = key_lines(th, side, side && height < 32);
     let edge = u16::from(height >= ROOMY);
     let strong = th.strong();
     let row = |name: &str, what: &str, column: usize| {
@@ -1520,7 +1719,7 @@ fn draw_keys(f: &mut Frame, th: &Th, end: u16) -> u16 {
     let names = |list: &[super::commands::Command]| list.iter().map(|c| format!("/{}", c.name)).collect::<Vec<_>>().join(" ");
     let mut foot = if side { Vec::new() } else { wrap(&format!("Also {}", names(MORE)), width as usize - 7) };
     foot.extend(wrap(&format!("Type / for {}", names(COMMANDS)), width as usize - 7));
-    foot.extend(wrap(SELECTING, width as usize - 7));
+    foot.extend(wrap(if app.prefs.mouse { COPYING_WITH_CLICKS } else { COPYING }, width as usize - 7));
     let tall = |list: usize| list.div_ceil(2) as u16;
     let more = if side { tall(MORE.len()) } else { 0 };
     let rows = tall(keys.len()) + edge + more + if side { edge } else { 0 } + foot.len() as u16;
@@ -1674,9 +1873,10 @@ mod tests {
             app.step(4);
             let main = render(&mut app, w, h);
             let last = main.lines().last().unwrap();
-            for hint in ["Enter step", "back", "Space play", "Tab next view", "/ commands"] {
+            for hint in ["Enter step", "back", "Space play", "Shift+Tab edit", "/ commands"] {
                 assert!(last.contains(hint), "{hint} missing at {w}: {last}");
             }
+            assert_eq!(last.contains("Tab next view"), w >= 80, "{last}");
         }
         let mut ascii = sample_app(false);
         ascii.caps.color = false;
@@ -1873,6 +2073,16 @@ mod tests {
             }
             if name == "save" {
                 ctrl(&mut app, 'c');
+            }
+            screens.push((name.into(), app));
+        }
+        // The keyboard on each side, and the first-time pages.
+        for (name, times) in [("code side", 1), ("result side", 2)] {
+            let mut app = ready();
+            app.load_example(7, None);
+            app.step(4);
+            for _ in 0..times {
+                press(&mut app, KeyCode::BackTab);
             }
             screens.push((name.into(), app));
         }
@@ -2176,7 +2386,7 @@ mod tests {
         let screen = render(&mut app, 92, 29);
         assert!(screen.contains("❯  4          sum += i;") && screen.contains("❯ add   t0, t0, t1"), "{screen}");
         assert!(screen.contains("add works out 3 + 3 for line 4. It gets t1 = 3 straight from the lw ahead of it."), "{screen}");
-        assert!(screen.contains("    sum 3     i 3\n") && screen.contains("Enter next line   → one cycle"), "{screen}");
+        assert!(screen.contains("    sum 3     i 3\n") && screen.contains("Enter next line   ← back   Space play   Shift+Tab edit"), "{screen}");
         // Both marked rows are filled.
         let buf = cells(&mut app, 92, 29);
         let rows: Vec<&str> = screen.lines().collect();
@@ -2201,7 +2411,7 @@ mod tests {
             "The answer is 15.  94 instructions ran in 119 cycles.",
             "It waited 11 cycles for memory and guessed 5 branches wrong.",
             "Next: /to cpp to see it in C++, or /examples for another program",
-            "Enter start over   Space replay   Tab next view   / commands",
+            "Enter start over   Space replay   Shift+Tab edit   Tab next view   / commands",
         ] {
             assert!(done.contains(needle), "{needle}\n{done}");
         }
@@ -2245,7 +2455,7 @@ mod tests {
             seen.extend(app.variables.iter().map(|(name, value)| format!("{name} {value}")));
             if app.current_line().map(|(line, _)| line) == Some(4) && seen.len() < 6 {
                 let screen = render(&mut app, 92, 29);
-                for needle in ["❯  4          sum += i;", "Enter next line", "→ one cycle", "sum 0     i 1"] {
+                for needle in ["❯  4          sum += i;", "Enter next line", "Shift+Tab edit", "sum 0     i 1"] {
                     assert!(screen.contains(needle), "{needle}\n{screen}");
                 }
                 // Marked: the Rust line, its RISC-V line, and the input.
@@ -2358,7 +2568,7 @@ mod tests {
         let y = screen.lines().position(|l| l.contains("❯  3")).unwrap() as u16;
         assert_eq!(buf[(40, y)].bg, dark(theme::RED_ROW));
         crate::snapshots::check("tui.design.refused-program.92x29", &screen);
-        for code in [KeyCode::Enter, KeyCode::Right, KeyCode::Left, KeyCode::Char(' '), KeyCode::Tab, KeyCode::BackTab] {
+        for code in [KeyCode::Enter, KeyCode::Right, KeyCode::Left, KeyCode::Char(' '), KeyCode::Tab, KeyCode::BackTab, KeyCode::BackTab, KeyCode::Esc] {
             press(&mut app, code);
             render(&mut app, 92, 29);
         }
@@ -2562,6 +2772,23 @@ mod tests {
         }
     }
 
+    /// A newer copy that this one hides gets one sentence, and only then.
+    #[test]
+    fn the_start_screen_says_when_a_newer_copy_is_hidden() {
+        for (width, height) in [(60, 20), (80, 24), (120, 40)] {
+            let mut app = sample_app(true);
+            assert!(!render(&mut app, width, height).contains("newer"));
+            *app.newer_copy.lock().unwrap() = Some("9.0.0".into());
+            let text = render(&mut app, width, height);
+            let said = flat(&text).replace("▀", " ").split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(said.contains("A newer riscvsim (9.0.0) is installed, but this one opens first. /doctor shows how to fix it."), "{text}");
+            let row = |needle: &str| text.lines().position(|l| l.contains(needle));
+            assert!(row("version") < row("A newer") && row("to fix it.") < row("Step through an example"), "{text}");
+            assert!(row("Browse all commands") < row("Enter confirm"), "{text}");
+            crate::snapshots::check(&format!("tui.start.newer-copy.{width}x{height}"), &text);
+        }
+    }
+
     /// A sample app in the normal stepping state: no welcome, tour or prompt.
     fn ready_app() -> App {
         let mut app = sample_app(true);
@@ -2606,8 +2833,12 @@ mod tests {
             press(&mut app, KeyCode::Tab);
             assert_eq!(app.view, View::Registers);
             press(&mut app, KeyCode::BackTab);
-            assert_eq!(app.view, View::Code(Lang::C), "Shift+Tab goes back");
-            press(&mut app, KeyCode::Tab);
+            press(&mut app, KeyCode::BackTab);
+            press(&mut app, KeyCode::Left);
+            assert_eq!(app.view, View::Code(Lang::C), "left goes to the view before");
+            press(&mut app, KeyCode::Right);
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(app.view, View::Registers);
             type_line(&mut app, "/hex");
             let hex = render(&mut app, w, h);
             assert!(hex.contains("0x00000005"), "{hex}");
@@ -2701,7 +2932,8 @@ mod tests {
             // The page itself, not only its first rows.
             assert!(shot.contains(" Keys ") && shot.contains("Type / for /examples"), "{shot}");
             assert!(shot.contains("Ctrl+U") && shot.contains("Ctrl+W"), "{shot}");
-            assert!(flat(&shot).contains("To select text, hold Fn in Terminal, Option in iTerm2, or Shift in most others."), "{shot}");
+            assert!(shot.contains("Ctrl+P") && shot.contains("Ctrl+N") && !shot.contains("view before"), "{shot}");
+            assert!(flat(&shot).contains("Select text with the mouse, or type /copy."), "{shot}");
             press(&mut app, KeyCode::Enter);
             assert!(!app.help_open, "any key closes help");
             assert_eq!(app.snap.as_ref().unwrap().cycle, 0, "and only closes it");
@@ -2893,7 +3125,7 @@ mod tests {
         use crate::tui::commands::OLD_NAMES;
         assert!(COMMANDS.iter().chain(MORE).all(|c| !OLD_NAMES.contains(&c.name)));
         let listed: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
-        assert_eq!(listed, ["examples", "new", "open", "to", "finish", "restart", "speed", "keys"]);
+        assert_eq!(listed, ["examples", "new", "open", "to", "finish", "restart", "speed", "home", "keys"]);
         let mut app = ready_app();
         type_line(&mut app, "/step");
         assert_eq!(app.snap.as_ref().unwrap().cycle, 1);
@@ -2938,7 +3170,7 @@ mod tests {
         key(&mut app, '/');
         assert!(!app.running);
         press(&mut app, KeyCode::Esc);
-        press(&mut app, KeyCode::Up);
+        ctrl(&mut app, 'p');
         assert_eq!(app.command_input, "/run");
         assert!(app.suggestions().is_empty());
     }
@@ -3076,14 +3308,12 @@ mod tests {
         type_line(&mut app, "/help");
         assert!(app.help_open);
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-        assert_eq!(app.command_input, "/help");
-        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-        assert_eq!(app.command_input, "/srve");
-        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        assert_eq!(app.command_input, "/help");
-        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        assert_eq!(app.command_input, "");
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.command_input, "", "the arrows scroll");
+        for (c, line) in [('p', "/help"), ('p', "/srve"), ('n', "/help"), ('n', "")] {
+            ctrl(&mut app, c);
+            assert_eq!(app.command_input, line);
+        }
     }
 
     // -- writing, saving and pasting -----------------------------------
@@ -3193,7 +3423,7 @@ mod tests {
         press(&mut app, KeyCode::End);
         let good = render(&mut app, 92, 29);
         crate::snapshots::check("tui.design.writing.92x29", &good);
-        for needle in ["─ editing ─╮", "            Writing\n", "❯  6          b = a % b;", "╭─ RISC-V ─ C++ ─ Rust ─", "rem   t0, t0, t1", "  ❯   Press Esc to come back here", "  Esc done   Tab next view   Ctrl+S save"] {
+        for needle in ["─ editing ─╮", "            Writing\n", "❯  6          b = a % b;", "╭─ RISC-V ─ C++ ─ Rust ─", "rem   t0, t0, t1", "  ❯   Press Esc to come back here", "  Esc done   Shift+Tab result   Tab next view   Ctrl+S save"] {
             assert!(good.contains(needle), "{needle}\n{good}");
         }
         assert!(good.contains("It works. The right side shows line 6 in RISC-V, and changes as you type."));
@@ -3267,6 +3497,586 @@ mod tests {
         for (w, h) in [(60, 20), (80, 24), (120, 40)] {
             render(&mut app, w, h);
         }
+    }
+
+    /// Press and let go of the left button at (column, row).
+    fn click(app: &mut App, column: u16, row: u16) {
+        use ratatui::crossterm::event::KeyModifiers;
+        for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+            app.on_mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
+        }
+    }
+
+    /// The factorial example in C, `cycles` cycles in.
+    fn factorial(cycles: usize) -> App {
+        let mut app = ready_app();
+        type_line(&mut app, "/examples factorial");
+        assert_eq!((app.lang, app.file_name.as_str()), (Lang::C, "factorial.c"));
+        for _ in 0..cycles {
+            press(&mut app, KeyCode::Right);
+        }
+        app
+    }
+
+    #[test]
+    fn a_click_in_the_code_and_escape_keep_the_cycle() {
+        let mut app = factorial(4);
+        let line = app.source.lines().position(|line| line.contains("factorial(5)")).unwrap() + 1;
+        type_line(&mut app, &format!("/break {line}"));
+        assert!(app.breakpoints.contains(&line), "{:?}", app.notice);
+        app.notice = None;
+        let log = app.log.len();
+        let before = render(&mut app, 80, 24);
+        let row = before.lines().position(|l| l.contains("int main")).unwrap() as u16;
+        click(&mut app, 20, row);
+        assert!(app.writing);
+        render(&mut app, 80, 24);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!((app.writing, cycle(&app)), (false, 4));
+        assert_eq!(render(&mut app, 80, 24), before);
+        assert!(app.breakpoints.contains(&line) && app.log.len() == log);
+        // The same after typing something and taking it back.
+        for checked in [false, true] {
+            type_line(&mut app, "/registers");
+            let before = render(&mut app, 80, 24);
+            let log = app.log.len();
+            click(&mut app, 20, row);
+            write(&mut app, "((");
+            if checked {
+                app.check();
+                assert!(!app.errors.is_empty());
+            }
+            press(&mut app, KeyCode::Backspace);
+            press(&mut app, KeyCode::Backspace);
+            press(&mut app, KeyCode::Esc);
+            assert_eq!((app.writing, cycle(&app), app.view), (false, 4, View::Registers));
+            assert_eq!(render(&mut app, 80, 24), before);
+            assert!(app.breakpoints.contains(&line) && app.log.len() == log);
+        }
+        press(&mut app, KeyCode::Right);
+        assert_eq!(cycle(&app), 5, "and it goes on from there");
+        // A real change starts over, and says so.
+        type_line(&mut app, "/edit 1");
+        write(&mut app, " ");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(cycle(&app), 0);
+        assert_eq!(app.notice.as_ref().unwrap().0, "Your change is in. Press Enter to run it from the start.");
+    }
+
+    #[test]
+    fn a_click_outside_a_popup_does_nothing() {
+        // From the start screen: "Write my own code" and "Open a file".
+        for (down, popup) in [(1, Popup::New), (2, Popup::Files)] {
+            let mut app = sample_app(true);
+            for _ in 0..down {
+                press(&mut app, KeyCode::Down);
+            }
+            press(&mut app, KeyCode::Enter);
+            let before = render(&mut app, 80, 24);
+            for (x, y) in [(40, 1), (2, 8), (79, 0)] {
+                click(&mut app, x, y);
+                assert_eq!(app.popup(), Some(popup), "{x},{y}");
+                assert_eq!(render(&mut app, 80, 24), before);
+            }
+        }
+        // Over a program: every popup, the keys and the commands.
+        for line in POPUPS.into_iter().chain(["/keys", "/"]) {
+            let mut app = factorial(4);
+            if line == "/" { key(&mut app, '/') } else { type_line(&mut app, line) }
+            let before = render(&mut app, 120, 40);
+            // The code, the tabs, the panel itself and the last corner.
+            for (x, y) in [(20, 8), (75, 5), (0, 20), (119, 39)] {
+                click(&mut app, x, y);
+                assert_eq!(render(&mut app, 120, 40), before, "{line} at {x},{y}");
+            }
+            assert_eq!((app.writing, cycle(&app)), (false, 4), "{line}");
+        }
+    }
+
+    /// Where a person is in a program.
+    fn stand(app: &App) -> (u64, View, String) {
+        (cycle(app), app.view, app.source.clone())
+    }
+
+    #[test]
+    fn everything_works_with_the_keyboard_alone() {
+        let mut app = sample_app(true);
+        app.start_intro();
+        assert!(render(&mut app, 80, 24).contains("Which colors look right?"));
+        press(&mut app, KeyCode::Enter);
+        assert!(render(&mut app, 80, 24).contains("Four keys are all you need."));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((app.intro, app.popup()), (None, Some(Popup::Start)));
+        type_line(&mut app, "/examples factorial");
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Right);
+        }
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Tab);
+        let (before, screen) = (stand(&app), render(&mut app, 80, 24));
+        assert_eq!((before.0, before.1), (4, View::Memory));
+        let line = app.current_line().unwrap().0;
+        for side in [Side::Code, Side::Result, Side::Code] {
+            press(&mut app, KeyCode::BackTab);
+            assert_eq!((app.keyboard(), stand(&app)), (side, before.clone()));
+            assert_eq!(app.editor.cursor().0, line, "the cursor is on the current line");
+        }
+        press(&mut app, KeyCode::Esc);
+        assert_eq!((app.keyboard(), stand(&app)), (Side::Stepping, before));
+        assert_eq!(render(&mut app, 80, 24), screen);
+        // Change a line, and run it to the end.
+        press(&mut app, KeyCode::BackTab);
+        while !app.editor.lines()[app.editor.cursor().0 - 1].contains("factorial(5)") {
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::End);
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        write(&mut app, "4);");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!((cycle(&app), app.keyboard()), (0, Side::Stepping));
+        assert!(flat(&render(&mut app, 80, 24)).contains("Your change is in. Press Enter to run it from the start."));
+        for _ in 0..400 {
+            if app.halted() {
+                break;
+            }
+            press(&mut app, KeyCode::Enter);
+        }
+        assert_eq!((app.halted(), register(&app, 10)), (true, 24));
+    }
+
+    #[test]
+    fn the_result_side_moves_through_what_is_shown() {
+        let mut app = factorial(4);
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::BackTab);
+        let start = stand(&app);
+        // A row at a time, from what is in sight.
+        render(&mut app, 80, 24);
+        let (top, last) = app.code_rows;
+        press(&mut app, KeyCode::Down);
+        render(&mut app, 80, 24);
+        assert_eq!(app.code_rows.0, top + 1);
+        press(&mut app, KeyCode::End);
+        press(&mut app, KeyCode::Up);
+        render(&mut app, 80, 24);
+        assert_eq!(app.code_rows.0, last - 1);
+        press(&mut app, KeyCode::Home);
+        render(&mut app, 80, 24);
+        assert_eq!(app.code_rows.0, 0);
+        press(&mut app, KeyCode::PageDown);
+        render(&mut app, 80, 24);
+        assert!(app.code_rows.0 > 1);
+        // Views in both directions, and back to the first.
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.view, View::Registers);
+        render(&mut app, 80, 24);
+        press(&mut app, KeyCode::End);
+        render(&mut app, 80, 24);
+        assert!(app.register_row > 0 && app.register_row == app.register_last_row);
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!((app.view, app.register_row), (View::Memory, 0));
+        for (code, first) in [(KeyCode::End, "0x7ffffffc"), (KeyCode::Home, "0x7fffff80")] {
+            press(&mut app, code);
+            assert!(render(&mut app, 80, 24).contains(first));
+        }
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Left);
+        assert_eq!((app.keyboard(), stand(&app)), (Side::Result, start));
+        // Enter runs a line and Space plays, and the keyboard stays.
+        press(&mut app, KeyCode::Enter);
+        assert!(cycle(&app) > 4 && app.keyboard() == Side::Result && app.code_scroll.is_none());
+        key(&mut app, ' ');
+        assert!(app.running);
+        key(&mut app, ' ');
+        assert!(!app.running);
+        // Back in the code, the cursor is on the line that runs now.
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!(Some(app.editor.cursor().0), {
+            press(&mut app, KeyCode::BackTab);
+            app.current_line().map(|(line, _)| line)
+        });
+        key(&mut app, '/');
+        assert!(render(&mut app, 80, 24).contains(" Commands "));
+        press(&mut app, KeyCode::Esc);
+        // A translation that can be used says so, and `/use` takes it.
+        type_line(&mut app, "/to rust");
+        assert_eq!(app.keyboard(), Side::Result);
+        for w in [60, 80, 92, 120] {
+            let screen = render(&mut app, w, 24);
+            let last = screen.lines().last().unwrap();
+            assert!(flat(last).starts_with("Esc done Shift+Tab code") && last.ends_with("/use  edit this version"), "{last}");
+        }
+        type_line(&mut app, "/use");
+        assert_eq!((app.lang, app.keyboard()), (Lang::Rust, Side::Stepping));
+    }
+
+    #[test]
+    fn a_change_waits_on_the_result_side_until_it_is_run() {
+        let edited = || {
+            let mut app = factorial(4);
+            type_line(&mut app, "/registers");
+            press(&mut app, KeyCode::BackTab);
+            assert_eq!(app.view, View::Registers);
+            write(&mut app, " ");
+            app.check();
+            press(&mut app, KeyCode::BackTab);
+            assert_eq!((app.keyboard(), app.writing, app.view), (Side::Result, true, View::Code(Lang::Cpp)));
+            assert!(flat(&render(&mut app, 80, 24)).contains("Your change is not running yet. Press Enter to run it from the start."));
+            app
+        };
+        let mut app = edited();
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.writing && cycle(&app) > 0 && cycle(&app) < 40 && app.keyboard() == Side::Result);
+        // Going back and taking it out returns to the cycle and the view.
+        let mut app = edited();
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!((cycle(&app), app.view, app.writing), (4, View::Registers, false));
+        // `/use` is about the text that is there now.
+        let mut app = edited();
+        type_line(&mut app, "/use");
+        assert_eq!((app.lang, app.writing), (Lang::Cpp, false));
+        type_line(&mut app, "/undo");
+        type_line(&mut app, "/undo");
+        assert!(app.lang == Lang::C && !app.source.contains("  n") && cycle(&app) == 0);
+    }
+
+    #[test]
+    fn home_and_welcome_return_to_the_same_cycle() {
+        for line in ["/home", "/welcome"] {
+            for leave in [KeyCode::Enter, KeyCode::Esc] {
+                let mut app = factorial(4);
+                type_line(&mut app, "/registers");
+                let before = render(&mut app, 80, 24);
+                type_line(&mut app, line);
+                let screen = render(&mut app, 80, 24);
+                if line == "/home" {
+                    assert!(screen.contains("❯ Continue factorial.c    at cycle 4"), "{screen}");
+                    // These would move the program unseen.
+                    for code in [KeyCode::Left, KeyCode::PageDown, KeyCode::Home] {
+                        press(&mut app, code);
+                    }
+                } else {
+                    assert!(screen.contains("Welcome to riscvsim"), "{screen}");
+                    press(&mut app, KeyCode::Down);
+                    if leave == KeyCode::Enter {
+                        press(&mut app, KeyCode::Up);
+                        press(&mut app, KeyCode::Enter);
+                    }
+                }
+                press(&mut app, leave);
+                assert_eq!((app.gate, app.popup(), app.intro), (Gate::Done, None, None));
+                assert_eq!(render(&mut app, 80, 24), before, "{line}");
+            }
+        }
+        // An instruction typed on the start screen goes on with the program.
+        let mut app = ready_app();
+        app.step(2);
+        type_line(&mut app, "/home");
+        type_line(&mut app, "addi t2, t2, 100");
+        assert!(app.source.starts_with(SAMPLES[0].source) && app.file_name == "add-forward.s");
+        // From the start screen, the pages go back to it.
+        let mut app = sample_app(true);
+        type_line(&mut app, "/welcome");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.popup(), Some(Popup::Start));
+        assert!(render(&mut app, 80, 24).contains("❯ Step through an example"));
+    }
+
+    /// With the mouse off, terminals send the wheel as arrow keys.
+    #[test]
+    fn a_fast_wheel_never_types_steps_or_runs() {
+        type Place = fn(&mut App);
+        let places: [(&str, Place); 9] = [
+            ("stepping", |_| {}),
+            ("registers", |app| type_line(app, "/registers")),
+            ("memory", |app| type_line(app, "/memory")),
+            ("log", |app| type_line(app, "/log")),
+            ("code", |app| press(app, KeyCode::BackTab)),
+            ("result", |app| (0..2).for_each(|_| press(app, KeyCode::BackTab))),
+            ("popup", |app| type_line(app, "/examples")),
+            ("keys", |app| type_line(app, "/keys")),
+            ("home", |app| type_line(app, "/home")),
+        ];
+        for (name, go) in places {
+            for code in [KeyCode::Up, KeyCode::Down] {
+                for drawn in [false, true] {
+                    let mut app = factorial(4);
+                    go(&mut app);
+                    render(&mut app, 80, 24);
+                    let (before, side, popup, help) = (stand(&app), app.keyboard(), app.popup(), app.help_open);
+                    for _ in 0..30 {
+                        press(&mut app, code);
+                        if drawn {
+                            render(&mut app, 80, 24);
+                        }
+                    }
+                    assert_eq!((stand(&app), app.keyboard(), app.popup(), app.help_open), (before, side, popup, help), "{name}");
+                    assert!(!app.running && app.command_input.is_empty(), "{name}");
+                }
+            }
+        }
+        // Half a line in the input stays as it is.
+        let mut app = factorial(4);
+        type_line(&mut app, "/speed fast");
+        key(&mut app, 'a');
+        for code in [KeyCode::Up, KeyCode::Down] {
+            press(&mut app, code);
+            assert_eq!(app.command_input, "a");
+        }
+        // The next step shows the current line again.
+        let (mut app, mut other) = (factorial(4), factorial(4));
+        render(&mut app, 80, 24);
+        (0..30).for_each(|_| press(&mut app, KeyCode::Down));
+        assert_ne!(render(&mut app, 80, 24), render(&mut other, 80, 24));
+        press(&mut app, KeyCode::Right);
+        press(&mut other, KeyCode::Right);
+        assert_eq!(render(&mut app, 80, 24), render(&mut other, 80, 24));
+    }
+
+    #[test]
+    fn the_side_with_the_keyboard_is_marked() {
+        for (times, side) in [(0, "stepping"), (1, "code"), (2, "result")] {
+            let mut app = factorial(4);
+            (0..times).for_each(|_| press(&mut app, KeyCode::BackTab));
+            for (w, h) in [(80u16, 24u16), (120, 40), (60, 24)] {
+                let screen = render(&mut app, w, h);
+                if times > 0 {
+                    crate::snapshots::check(&format!("tui.side.{side}.{w}x{h}"), &screen);
+                }
+                assert!(screen.lines().all(|line| text_width(line) <= w as usize));
+            }
+            let buf = cells(&mut app, 80, 24);
+            let tone = |on: bool| dark(if on { SOFT } else { LINE });
+            assert_eq!((buf[(1, 5)].fg, buf[(42, 5)].fg), (tone(times == 1), tone(times == 2)), "{side}");
+            let bold = |x: u16| buf[(x, 5)].modifier.contains(Modifier::BOLD);
+            assert_eq!((bold(4), bold(45)), (times != 2, times != 1), "{side}");
+            app.caps.color = false;
+            let plain = render(&mut app, 80, 24);
+            let title = plain.lines().nth(5).unwrap();
+            assert_eq!((title.contains("╭─ > C ─"), title.contains("╭─ > RISC-V ─")), (times == 1, times == 2), "{title}");
+            if times > 0 {
+                crate::snapshots::check(&format!("tui.side.{side}.nocolor.80x24"), &plain);
+            }
+        }
+        // Where only one side fits, it is the one with the keyboard.
+        let mut app = factorial(4);
+        let mut shown = Vec::new();
+        for _ in 0..3 {
+            press(&mut app, KeyCode::BackTab);
+            let mut t = Terminal::new(TestBackend::new(60, 24)).unwrap();
+            let th = Th { color: true, unicode: true, depth: Depth::Full, light: false };
+            t.draw(|f| draw_body(f, &mut app, &th, 0, 5)).unwrap();
+            let buf = t.backend().buffer().clone();
+            shown.push((4..12).map(|x| buf[(x, 0)].symbol()).collect::<String>());
+        }
+        assert!(shown[0].starts_with("C ─") && shown[1].starts_with("RISC-V") && shown[2] == shown[0], "{shown:?}");
+    }
+
+    #[test]
+    fn the_footer_keeps_enter_the_sides_and_the_commands() {
+        let mut app = factorial(4);
+        let mut last = |w: u16| render(&mut app, w, 24).lines().last().unwrap().to_string();
+        assert_eq!(last(120), "  Enter next line   → one cycle   ← back   Space play   Shift+Tab edit   Tab next view   / commands");
+        assert_eq!(last(92), "  Enter next line   ← back   Space play   Shift+Tab edit   Tab next view   / commands");
+        assert_eq!(last(76), "  Enter next line   ← back   Space play   Shift+Tab edit   / commands");
+        assert_eq!(last(60), "  Enter next line   ← back   Shift+Tab edit   / commands");
+        press(&mut app, KeyCode::BackTab);
+        let mut last = |w: u16| render(&mut app, w, 24).lines().last().unwrap().to_string();
+        assert_eq!([last(60), last(80)], ["  Esc done   Shift+Tab result   Tab next view   Ctrl+S save"; 2]);
+        press(&mut app, KeyCode::BackTab);
+        let mut last = |w: u16| render(&mut app, w, 24).lines().last().unwrap().to_string();
+        assert_eq!(last(80), "  Esc done   Shift+Tab code   ↑ ↓ scroll   ← → switch view   Enter next line");
+    }
+
+    // -- the first-time pages ------------------------------------------
+
+    #[test]
+    fn the_first_time_pages_as_designed() {
+        for page in [1, 2] {
+            for (w, h) in [(80u16, 24u16), (120, 40), (60, 24), (60, 20), (80, 20)] {
+                let mut app = sample_app(true);
+                app.start_intro();
+                if page == 2 {
+                    press(&mut app, KeyCode::Enter);
+                }
+                let screen = render(&mut app, w, h);
+                assert!(screen.lines().all(|line| text_width(line) <= w as usize));
+                let whole = if page == 1 {
+                    ["Write code and watch a processor run it, one step at a time.", "❯ Match my terminal", "❯ 2  int b = a + 7;", "t1   12"]
+                } else {
+                    ["Four keys are all you need.", "/ see everything riscvsim can do", "always shows the keys that work right now.", "Type /welcome to see this again."]
+                };
+                for needle in whole {
+                    assert!(screen.contains(needle) || flat(&screen).contains(needle), "{needle} at {w}x{h}\n{screen}");
+                }
+                let count = |mark: char| screen.chars().filter(|c| *c == mark).count();
+                assert_eq!((count('╭'), count('╮'), count('╰'), count('╯')), (1, 1, 1, 1), "{screen}");
+                let keys = if page == 1 { "  ↑ ↓ choose   Enter continue   Esc skip" } else { "  Enter start   ← back   Esc skip" };
+                assert_eq!(screen.lines().last().unwrap(), keys);
+                if h != 20 {
+                    crate::snapshots::check(&format!("tui.welcome.{page}.{w}x{h}"), &screen);
+                }
+            }
+        }
+        // Without color there is one page, and nothing before it.
+        for unicode in [true, false] {
+            let mut app = sample_app(unicode);
+            app.caps.color = false;
+            app.start_intro();
+            let screen = render(&mut app, 80, 24);
+            assert!(screen.contains("The keys") && screen.ends_with("  Enter start   Esc skip"), "{screen}");
+            assert!(cells(&mut app, 80, 24).content().iter().all(|cell| (cell.fg, cell.bg) == (Color::Reset, Color::Reset)));
+            assert!(unicode || screen.is_ascii());
+            press(&mut app, KeyCode::Left);
+            assert_eq!(render(&mut app, 80, 24), screen);
+            crate::snapshots::check(&format!("tui.welcome.{}.80x24", if unicode { "nocolor" } else { "ascii-nocolor" }), &screen);
+            press(&mut app, KeyCode::Enter);
+            assert!(app.intro.is_none());
+        }
+    }
+
+    /// The colors of the logo at twice its size, after checking its shape.
+    fn big_mark(app: &mut App) -> [Color; 4] {
+        let buf = cells(app, 80, 24);
+        std::array::from_fn(|row| {
+            let (x, w) = logo::bar(row as u16);
+            let (x, w) = (2 + 2 * x, 2 * w);
+            let color = buf[(x, 2 * row as u16)].bg;
+            assert_ne!(color, Color::Reset);
+            for y in [2 * row as u16, 2 * row as u16 + 1] {
+                for at in 0..18 {
+                    assert_eq!(buf[(at, y)].symbol(), " ");
+                    assert_eq!(buf[(at, y)].bg, if (x..x + w).contains(&at) { color } else { Color::Reset }, "{at},{y}");
+                }
+            }
+            color
+        })
+    }
+
+    #[test]
+    fn the_big_logo_is_solid_and_moves_as_at_the_launch() {
+        let rest = theme::LOGO.map(dark);
+        let mut app = sample_app(true);
+        app.start_intro();
+        let Clock::Frozen(start) = app.clock else { panic!("unit tests run on a frozen clock") };
+        assert!(app.launching() && big_mark(&mut app)[0] == dark(GREEN));
+        app.clock = Clock::Frozen(start + std::time::Duration::from_millis(600));
+        assert!(!app.launching());
+        assert_eq!(big_mark(&mut app), rest);
+        app.prefs.motion = false;
+        app.start_intro();
+        assert!(!app.launching());
+        assert_eq!(big_mark(&mut app), rest);
+        // A smaller window has the usual one.
+        app.intro.as_mut().unwrap().page = 2;
+        let buf = cells(&mut app, 79, 24);
+        assert_eq!((buf[(1, 0)].bg, buf[(0, 1)].bg, buf[(1, 4)].bg), (rest[0], rest[1], Color::Reset));
+    }
+
+    #[test]
+    fn a_color_choice_changes_the_whole_page_at_once() {
+        let light = |tone| Th { color: true, unicode: true, depth: Depth::Full, light: true }.color(tone);
+        let mut app = sample_app(true);
+        app.start_intro();
+        // The keyword, the number, the current line and the registers.
+        let look = |app: &mut App| {
+            let buf = cells(app, 80, 24);
+            let screen = render(app, 80, 24);
+            let row = |text: &str| screen.lines().position(|line| line.contains(text)).unwrap() as u16;
+            (buf[(1, 9)].fg, buf[(40, row("int b"))].bg, buf[(6, row("t0 "))].fg, buf[(12, row("t1 "))].fg, buf[(17, row("int a"))].fg)
+        };
+        let in_dark = (dark(LINE), dark(ROW), dark(theme::REGISTERS), dark(GREEN), dark(theme::NUMBERS));
+        let in_light = (light(LINE), light(ROW), light(theme::REGISTERS), light(GREEN), light(theme::NUMBERS));
+        assert_eq!(look(&mut app), in_dark);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(look(&mut app), in_light);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(look(&mut app), in_dark);
+        // Skipping keeps the colors from before the page.
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.prefs.theme, Theme::Auto);
+    }
+
+    #[test]
+    fn text_on_a_filled_row_can_be_read_in_either_theme() {
+        for (theme, light) in [(Theme::Dark, false), (Theme::Light, true)] {
+            for depth in [Depth::Full, Depth::Indexed, Depth::Basic] {
+                let th = Th { color: true, unicode: true, depth, light };
+                let mut app = sample_app(true);
+                app.depth = depth;
+                app.prefs.theme = theme;
+                app.dismiss_welcome();
+                app.step(3);
+                let buf = cells(&mut app, 92, 29);
+                let row: Vec<_> = buf.content.iter().filter(|cell| cell.bg == th.color(ROW)).collect();
+                assert!(row.iter().any(|cell| cell.fg == th.color(theme::ON_ROW)));
+                assert!(row.iter().all(|cell| cell.fg != Color::Reset && cell.fg != cell.bg));
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_time_pages_are_shown_once() {
+        let folder = folder("welcome");
+        let file = folder.join("riscvsim").join("tui-settings");
+        let start = |named: bool| {
+            let s = &SAMPLES[0];
+            let path = named.then(|| folder.join("a.s"));
+            let mut app = App::new(path, s.source.into(), s.file.into(), false, Arc::new(Mutex::new(None)), crate::doctor::InstallMethod::Manual);
+            app.prefs = prefs::load(&file);
+            app.prefs_path = Some(file.clone());
+            app.boot();
+            app
+        };
+        // Never with a file. Without one: the first time.
+        assert!(start(true).intro.is_none());
+        let mut app = start(false);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        assert!(app.intro.is_some() && !file.exists(), "looking at a color saves nothing");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "theme=light\nmotion=on\nmouse=off\n");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "theme=light\nmotion=on\nmouse=off\nwelcome=seen\n");
+        assert_eq!(app.popup(), Some(Popup::Start));
+        assert!(start(false).intro.is_none());
+        // Settings from earlier versions see them once, and stay.
+        for (old, new) in [("theme=dark\nmotion=off\n", "theme=dark\nmotion=off\nmouse=off\nwelcome=seen\n"), ("mouse=on\n", "theme=auto\nmotion=on\nmouse=on\nwelcome=seen\n")] {
+            for skip in ["escape", "slash", "quit"] {
+                std::fs::write(&file, old).unwrap();
+                let mut app = start(false);
+                assert!(app.intro.is_some());
+                match skip {
+                    "escape" => press(&mut app, KeyCode::Esc),
+                    "slash" => {
+                        key(&mut app, '/');
+                        let screen = render(&mut app, 80, 24);
+                        assert!(screen.contains(" Commands ") && app.gate == Gate::Welcome, "{screen}");
+                    }
+                    _ => {
+                        ctrl(&mut app, 'c');
+                        assert!(app.quit);
+                    }
+                }
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
+                assert!(app.intro.is_none() && start(false).intro.is_none());
+            }
+        }
+        // A file that cannot be written is no reason to say anything.
+        std::fs::remove_dir_all(folder.join("riscvsim")).unwrap();
+        std::fs::write(folder.join("riscvsim"), "in the way").unwrap();
+        let mut app = start(false);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.intro.is_none() && app.notice.is_none() && app.popup() == Some(Popup::Start));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -3567,9 +4377,15 @@ mod tests {
     #[test]
     fn the_mouse_can_be_given_back() {
         let mut app = ready_app();
-        assert!(app.prefs.mouse);
+        assert!(!app.prefs.mouse, "the mouse selects text until clicks are asked for");
+        type_line(&mut app, "/mouse on");
+        let said = "You can click here now. Hold Shift, Option or Fn to select text, depending on your terminal.";
+        assert!(app.prefs.mouse && app.notice.as_ref().unwrap().0 == said);
+        key(&mut app, '?');
+        assert!(render(&mut app, 80, 24).contains("Hold Shift, Option or Fn to select text, or type /copy."));
+        press(&mut app, KeyCode::Esc);
         type_line(&mut app, "/mouse off");
-        assert!(!app.prefs.mouse && app.notice.as_ref().unwrap().0.contains("/mouse on"));
+        assert!(!app.prefs.mouse && app.notice.as_ref().unwrap().0 == "The mouse selects text again.");
         type_line(&mut app, "/mouse");
         assert!(render(&mut app, 92, 29).contains("They are off now."));
         press(&mut app, KeyCode::Enter);
@@ -3772,7 +4588,7 @@ mod tests {
     #[test]
     fn the_menu_finds_commands_by_name_and_by_what_they_do() {
         let find = |typed: &str| crate::tui::commands::matching(typed).iter().map(|c| c.name).collect::<Vec<_>>();
-        assert_eq!(find("").len(), 8);
+        assert_eq!(find("").len(), 9);
         assert_eq!(find("fast"), ["speed"]);
         assert_eq!(find("answer"), ["finish"]);
         assert_eq!(find("re")[0], "restart");

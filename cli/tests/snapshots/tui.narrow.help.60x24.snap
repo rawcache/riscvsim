@@ -1,24 +1,24 @@
  add-forward.s   ready
  ╭─ RISC-V ───────────────────────────────────────────────╮
- │    1  # each add uses the previous result (watch the…  │
  │    2  addi t0, zero, 5                                 │
  ╰────────────────────────────────────────────────────────╯
  ╭─ Keys ─────────────────────────────────────────────────╮
- │  Enter      step, next line ?          this page       │
- │  ← →        one cycle       Esc        close, or done  │
- │  Space      play or pause   Ctrl+S     save            │
- │  Tab        next view       Ctrl+Z     undo typing     │
- │  Shift+Tab  view before     Ctrl+Y     redo typing     │
- │  PgUp PgDn  scroll          Ctrl+U     clear input     │
- │  ↑ ↓        earlier input   Ctrl+W     delete word     │
+ │  Enter      step, next line Esc        close, or done  │
+ │  ← →        one cycle       Ctrl+S     save            │
+ │  Space      play or pause   Ctrl+P     earlier input   │
+ │  Tab        next view       Ctrl+N     later input     │
+ │  Shift+Tab  code or result  Ctrl+Z     undo typing     │
+ │  ↑ ↓        scroll          Ctrl+Y     redo typing     │
+ │  PgUp PgDn  scroll a page   Ctrl+U     clear input     │
+ │  Home End   go to the ends  Ctrl+W     delete word     │
  │  /          commands        Ctrl+C     quit            │
+ │  ?          this page                                  │
  │  Also /edit /use /undo /unsaved /copy /language /break │
  │  /registers /memory /log /hex /theme /motion /mouse    │
- │  /serve /version /doctor /quit                         │
+ │  /serve /welcome /version /doctor /quit                │
  │  Type / for /examples /new /open /to /finish /restart  │
- │  /speed /keys                                          │
- │  To select text, hold Fn in Terminal, Option in        │
- │  iTerm2, or Shift in most others.                      │
+ │  /speed /home /keys                                    │
+ │  Select text with the mouse, or type /copy.            │
  ╰────────────────────────────────────────────────────────╯
 
   Esc close

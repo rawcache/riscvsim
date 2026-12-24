@@ -1,0 +1,24 @@
+            factorial.c                                         cycle 4 of 145
+            C, 41 instructions                            ━━━━━━━━━━━━━━━━━━━━
+            line 9
+
+
+ ╭─ C ──────────────────────────────────╮ ╭─ RISC-V ─ Registers ─ Memory ─────╮
+ │    6      return n * factorial(n -…  │ │   lw    ra, 0(sp)                 │
+ │    7  }                              │ │   addi  sp, sp, 48                │
+ │    8                                 │ │   ret                             │
+ │ ❯  9  int main() {                   │ │ ❯ addi  sp, sp, -32               │
+ │   10      return factorial(5);       │ │   sw    ra, 0(sp)                 │
+ │   11  }                              │ │   li    t0, 5                     │
+ ╰──────────────────────────────────────╯ ╰───────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────────────────────────╮
+ │  Fetch       → Decode      → Execute     → Memory      → Write back        │
+ │  addi sp,sp…   empty         empty         call main     empty             │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+
+    The processor fetches addi, the right instruction this time.
+
+ ──────────────────────────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────────────────────────
+  Esc done   Shift+Tab code   ↑ ↓ scroll   ← → switch view   Enter next line

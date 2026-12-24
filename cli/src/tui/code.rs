@@ -73,7 +73,7 @@ impl Lang {
         self != Lang::Asm
     }
 
-    fn key(self, xlen: u32) -> &'static str {
+    pub fn key(self, xlen: u32) -> &'static str {
         match self {
             Lang::C => "c",
             Lang::Cpp => "cpp",
@@ -106,7 +106,8 @@ pub fn build(lang: Lang, source: &str, xlen: u32) -> Result<Built, Refused> {
     compile(lang, source, xlen).or_else(|refused| if xlen == 32 { compile(lang, source, 64).map_err(|_| refused) } else { Err(refused) })
 }
 
-fn compile(lang: Lang, source: &str, xlen: u32) -> Result<Built, Refused> {
+/// [`build`] for exactly this width.
+pub fn compile(lang: Lang, source: &str, xlen: u32) -> Result<Built, Refused> {
     let rows = sim_engine::translate_annotated(lang.key(xlen), xlen, source).map_err(|e| (e.line, e.message))?;
     let lines = rows.iter().map(|row| row.source_line).collect();
     let asm: String = rows.iter().map(|row| format!("{}\n", row.text)).collect();
@@ -426,6 +427,15 @@ pub fn guess(text: &str) -> Option<Lang> {
     // Some C++ has no word that gives it away.
     let works = |lang| build(lang, text, 32).is_ok();
     Some(if !works(Lang::C) && works(Lang::Cpp) { Lang::Cpp } else { Lang::C })
+}
+
+/// The language of a program read as RISC-V, when its `line` is plainly not
+/// RISC-V but C, C++ or Rust.
+pub fn mistaken(source: &str, line: usize) -> Option<Lang> {
+    let text = source.lines().nth(line.checked_sub(1)?)?;
+    let text = text.split("//").next().unwrap_or("").trim();
+    let shaped = text.ends_with([';', '{', '}']) || (text.contains('(') && text.ends_with(')') && !assembly(text));
+    guess(source).filter(|lang| shaped && lang.compiled())
 }
 
 /// `source` with `typed` as its last instruction, and the line it is on. It

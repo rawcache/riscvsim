@@ -91,8 +91,9 @@ node rust-core/tests/wasm_smoke.cjs rust-core/target/node/riscvsim_core.js
 
 - The tui is tested through rendered snapshots and its state machine, not
   through a real terminal.
-- Prebuilt archives and `install.sh` are exercised only by the release
-  workflow, not by `cargo test`.
+- Prebuilt archives are exercised only by the release workflow. The
+  installers run against a folder of fake release files in the website's
+  tests, not in `cargo test`, and `install.ps1` is not run by any test.
 - `sim-engine/tests/docs_sync.rs` checks the website's docs page, which is
   not in this repository; it skips with a note.
 - Clippy warnings in `sim-engine` and `cli` are reported, not enforced.

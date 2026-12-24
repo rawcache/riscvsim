@@ -5,7 +5,7 @@
 use std::ffi::CStr;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
@@ -18,14 +18,20 @@ extern "C" {
     fn ptsname(fd: i32) -> *const std::ffi::c_char;
     fn setsid() -> i32;
     fn kill(pid: i32, signum: i32) -> i32;
+    fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
 }
 
 const READ_WRITE: i32 = 2;
 const LINUX: bool = cfg!(target_os = "linux");
+/// TIOCSWINSZ: how large the terminal is.
+const SET_SIZE: std::ffi::c_ulong = if LINUX { 0x5414 } else { 0x8008_7467 };
 const MOUSE_ON: &str = "\x1b[?1000h";
 const MOUSE_OFF: &str = "\x1b[?1000l";
 const SCREEN_ON: &str = "\x1b[?1049h";
 const SCREEN_OFF: &str = "\x1b[?1049l";
+
+/// Clicks turned on, and the first-time pages seen.
+const CLICKS: &str = "mouse=on\nwelcome=seen\n";
 
 struct Session {
     child: Child,
@@ -46,7 +52,11 @@ impl Session {
             // The name is in a shared buffer: copy it under the lock.
             (File::from(OwnedFd::from_raw_fd(fd)), CStr::from_ptr(ptsname(fd)).to_str().unwrap().to_string())
         };
-        let side = || Stdio::from(File::options().read(true).write(true).open(&path).unwrap());
+        let open = || File::options().read(true).write(true).open(&path).unwrap();
+        let (screen, size) = (open(), [24u16, 80, 0, 0]);
+        // SAFETY: the descriptor is open, and the size is rows, columns and two unused numbers.
+        assert_eq!(unsafe { ioctl(screen.as_raw_fd(), SET_SIZE, size.as_ptr()) }, 0, "80 by 24");
+        let side = || Stdio::from(open());
         let mut command = Command::new(env!("CARGO_BIN_EXE_riscvsim"));
         command.arg("tui").env("XDG_CONFIG_HOME", &home).env("TERM", "xterm-256color").env("COLORFGBG", "15;0").env("RISCVSIM_NO_UPDATE_CHECK", "1");
         command.stdin(side()).stdout(side()).stderr(side());
@@ -123,7 +133,7 @@ impl Drop for Session {
 #[test]
 fn every_way_out_gives_the_mouse_back() {
     // Quitting.
-    let mut session = Session::start("quit", "");
+    let mut session = Session::start("quit", CLICKS);
     assert!(session.text().contains(MOUSE_ON));
     session.keys.write_all(b"\x03").unwrap();
     assert!(session.ended().success());
@@ -131,14 +141,14 @@ fn every_way_out_gives_the_mouse_back() {
 
     // Ended from outside: hangup, interrupt, terminate.
     for signum in [1, 2, 15] {
-        let mut session = Session::start(&format!("signal-{signum}"), "");
+        let mut session = Session::start(&format!("signal-{signum}"), CLICKS);
         session.send(signum);
         assert_eq!(session.ended().signal(), Some(signum));
         session.assert_given_back();
     }
 
     // Suspended, then back.
-    let mut session = Session::start("suspend", "");
+    let mut session = Session::start("suspend", CLICKS);
     session.send(if LINUX { 20 } else { 18 });
     session.assert_given_back();
     std::thread::sleep(Duration::from_millis(200));
@@ -148,9 +158,15 @@ fn every_way_out_gives_the_mouse_back() {
     assert!(session.ended().success());
     session.assert_given_back();
 
-    // With /mouse off from last time it is never taken, and /mouse on takes it.
-    let mut session = Session::start("off", "mouse=off\n");
+    // Unless it was turned on it is never taken, and /mouse on takes it. The
+    // settings are from an earlier version, so the first-time pages come first.
+    let mut session = Session::start("off", "theme=dark\n");
+    session.wait_for("the first page", |text| text.contains("Which"));
     assert!(!session.text().contains(MOUSE_ON));
+    session.keys.write_all(b"\x1b").unwrap();
+    session.wait_for("the start screen", |text| text.contains("Browse"));
+    let settings = std::fs::read_to_string(session.home.join("riscvsim").join("tui-settings")).unwrap();
+    assert_eq!(settings, "theme=dark\nmotion=on\nmouse=off\nwelcome=seen\n");
     session.keys.write_all(b"/mouse on\r").unwrap();
     session.wait_for("the mouse", |text| text.rfind(MOUSE_ON) > text.rfind(MOUSE_OFF));
     session.keys.write_all(b"/mouse off\r").unwrap();

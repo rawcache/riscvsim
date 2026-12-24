@@ -1,0 +1,24 @@
+ factorial.c   cycle 4 of 145, line 9
+ ╭─ C ────────────────────────────────────────────────────╮
+ │    8                                                   │
+ │ ❯  9  int main() {                                     │
+ │   10      return factorial(5);                         │
+ ╰────────────────────────────────────────────────────────╯
+ ╭─ RISC-V ─ Registers ─ Memory ──────────────────────────╮
+ │   ret                                                  │
+ │ ❯ addi  sp, sp, -32                                    │
+ ╰────────────────────────────────────────────────────────╯
+ ╭─ Pipeline ─────────────────────────────────────────────╮
+ │  Fetch        addi sp, sp, -32                         │
+ │  Decode       empty                                    │
+ │  Execute      empty                                    │
+ │  Memory       call main                                │
+ │  Write back   empty                                    │
+ ╰────────────────────────────────────────────────────────╯
+    The processor fetches addi, the right instruction this
+    time.
+
+ ──────────────────────────────────────────────────────────
+  ❯   Type an instruction, or / for commands
+ ──────────────────────────────────────────────────────────
+  Esc done   Shift+Tab code   ↑ ↓ scroll   ← → switch view

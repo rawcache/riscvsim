@@ -101,6 +101,44 @@ enum Leaving {
     Serve(ServeRequest),
 }
 
+/// Where the keyboard is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    /// Running the program, a line or a cycle at a time.
+    Stepping,
+    /// Writing in the program, on the left.
+    Code,
+    /// Moving through what the right side shows.
+    Result,
+}
+
+/// The first-time pages, while they are open.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Intro {
+    /// 1 asks for the colors, 2 shows the keys.
+    pub page: u8,
+    /// The marked choice on page 1.
+    pub sel: usize,
+    /// The colors to go back to when the choice is not taken.
+    theme: Theme,
+}
+
+/// The choices of page 1.
+pub const INTRO_THEMES: [(Theme, &str); 3] = [(Theme::Auto, "Match my terminal"), (Theme::Dark, "Dark"), (Theme::Light, "Light")];
+
+/// How things were when the writing began. Without a change they stay so.
+struct Visit {
+    source: String,
+    xlen: u32,
+    view: View,
+    code_scroll: Option<usize>,
+    /// Something was typed, also when it was taken back.
+    typed: bool,
+    /// A translation took the place of `view`, which is about a program
+    /// that is not the one on the left any more.
+    covered: bool,
+}
+
 /// How long after the last key a program being written is translated.
 const TRANSLATE_AFTER: Duration = Duration::from_millis(300);
 /// How long after a change the unsaved copy is written.
@@ -190,6 +228,8 @@ pub enum Act {
     Edit,
     StopWriting,
     Save,
+    /// The same as pressing this key.
+    Key(KeyCode),
 }
 
 pub struct Hit {
@@ -308,8 +348,13 @@ pub struct App {
     /// The left side is being written in.
     pub writing: bool,
     pub editor: Editor,
-    /// The program when the writing began, for `/undo`.
-    before_writing: String,
+    /// The program and its view when the writing began.
+    visit: Option<Visit>,
+    /// The keyboard is on the right side. With `writing`, a change on the
+    /// left still waits to be used.
+    on_result: bool,
+    /// The cycle the cursor left the code at.
+    left_code_at: u64,
     /// The text that `built` and `translations` belong to: the last one
     /// that worked, while writing.
     good: Option<String>,
@@ -358,6 +403,9 @@ pub struct App {
     /// cycle. None when it printed nothing.
     pub fresh: Option<(usize, bool)>,
     pub code_scroll: Option<usize>,
+    /// The first row drawn of the code or output on the right, and the last
+    /// one it can begin with.
+    pub code_rows: (usize, usize),
     /// The language picked with Tab in the examples list.
     example_lang: Option<Lang>,
     pub pipeline: Option<Machine>,
@@ -399,8 +447,14 @@ pub struct App {
     /// Manual scroll offset for the program; None = follow execution.
     pub src_scroll: Option<usize>,
     pub gate: Gate,
+    /// The program behind the start screen was opened from it before.
+    opened: bool,
+    /// The first-time pages, in front of everything else.
+    pub intro: Option<Intro>,
     /// Shared background release state used by the start screen and commands.
     pub update_status: crate::update::StatusSlot,
+    /// A newer riscvsim on the PATH that this one hides, once it is looked up.
+    pub newer_copy: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     install_method: crate::doctor::InstallMethod,
     pub working_dir: String,
     /// The time animations (and the frames that show them) are drawn at.
@@ -421,10 +475,12 @@ pub struct App {
     pub help_open: bool,
     pub prefs: Prefs,
     /// Where `prefs` is kept. `None` in unit tests: nothing is written.
-    prefs_path: Option<PathBuf>,
+    pub(super) prefs_path: Option<PathBuf>,
     pub depth: Depth,
     /// The terminal has a light background, as far as anyone can tell.
     light_terminal: bool,
+    /// Someone could tell.
+    background_known: bool,
     /// Set when the event loop should ask the terminal for its background.
     pub ask_background: bool,
     pub hits: Vec<Hit>,
@@ -488,7 +544,9 @@ impl App {
             saved: Some(source.clone()),
             writing: false,
             editor: Editor::new(""),
-            before_writing: String::new(),
+            visit: None,
+            on_result: false,
+            left_code_at: 0,
             good: None,
             typed: false,
             pasted: None,
@@ -513,6 +571,7 @@ impl App {
             picked: false,
             fresh: None,
             code_scroll: None,
+            code_rows: (0, 0),
             example_lang: None,
             source,
             pipeline: None,
@@ -541,7 +600,10 @@ impl App {
             mem_follow: true,
             src_scroll: None,
             gate: if welcome { Gate::Welcome } else { Gate::Done },
+            opened: false,
+            intro: None,
             update_status,
+            newer_copy: Default::default(),
             install_method,
             working_dir,
             clock,
@@ -559,6 +621,7 @@ impl App {
             prefs_path,
             depth,
             light_terminal: light_terminal.unwrap_or(false),
+            background_known: light_terminal.is_some(),
             ask_background: caps.color && prefs.theme == Theme::Auto && light_terminal.is_none(),
             hits: Vec::new(),
             pressed: None,
@@ -595,6 +658,10 @@ impl App {
             self.push_log("cmd", cmd, None);
         }
         self.assemble();
+        // Without a settings file nothing could remember that it was shown.
+        if self.file_path.is_none() && self.prefs_path.is_some() && !self.prefs.welcome {
+            self.start_intro();
+        }
         let copy = self.copy_path.as_deref().and_then(prefs::read_copy).filter(|copy| copy.source != self.source);
         if copy.is_some() && self.file_path.is_some() {
             // A file was asked for by name, so it opens without a question.
@@ -955,9 +1022,9 @@ impl App {
             _ => return self.ask(Popup::Mouse),
         };
         self.remember(if self.prefs.mouse {
-            "Clicks work here again."
+            "You can click here now. Hold Shift, Option or Fn to select text, depending on your terminal."
         } else {
-            "The mouse now selects text, as in any other window. Type /mouse on to click here again."
+            "The mouse selects text again."
         });
     }
 
@@ -1018,9 +1085,14 @@ impl App {
         }
     }
 
+    /// Write the settings, when there is a place for them.
+    fn keep_prefs(&self) -> Option<std::io::Result<()>> {
+        self.prefs_path.as_deref().map(|path| prefs::save(path, self.prefs))
+    }
+
     /// Keep the settings for the next session, and say what changed.
     fn remember(&mut self, done: &str) {
-        match self.prefs_path.as_deref().map(|path| prefs::save(path, self.prefs)) {
+        match self.keep_prefs() {
             Some(Err(error)) => {
                 let why = crate::io_reason(&error);
                 self.say(format!("{done} It could not be saved for next time: {why}."), "err");
@@ -1039,6 +1111,7 @@ impl App {
 
     /// The terminal's answer about its background. No answer changes nothing.
     pub fn saw_background(&mut self, light: Option<bool>) {
+        self.background_known |= light.is_some();
         self.light_terminal = light.unwrap_or(self.light_terminal);
     }
 
@@ -1165,7 +1238,10 @@ impl App {
     /// The views in the order Tab moves through them.
     pub fn views(&self) -> Vec<View> {
         if self.writing {
-            return self.writing_langs.iter().map(|lang| View::Code(*lang)).collect();
+            // Until the text changes, the view from before is still right.
+            let before = self.visit.as_ref().filter(|visit| !visit.covered && !self.rewritten()).map(|visit| visit.view);
+            let langs: Vec<View> = self.writing_langs.iter().map(|lang| View::Code(*lang)).collect();
+            return before.filter(|view| !langs.contains(view)).into_iter().chain(langs).collect();
         }
         let mut views = match self.lang {
             Lang::Asm => vec![View::Registers, View::Memory, View::Code(Lang::C)],
@@ -1425,6 +1501,8 @@ impl App {
     pub(super) fn clear_source_state(&mut self) {
         self.saved = Some(self.source.clone());
         self.writing = false;
+        self.visit = None;
+        self.on_result = false;
         self.typed = false;
         self.pasted = None;
         self.good = None;
@@ -1480,6 +1558,15 @@ impl App {
         let arguments = arguments.trim();
         match command {
             "keys" | "help" => self.help_open = true,
+            "home" => {
+                self.stop_running();
+                self.on_result = false;
+                self.gate = Gate::Welcome;
+            }
+            "welcome" => {
+                self.stop_running();
+                self.start_intro();
+            }
             "theme" => self.set_theme(arguments),
             "motion" => self.set_motion(arguments),
             "mouse" => self.set_mouse(arguments),
@@ -1634,7 +1721,10 @@ impl App {
         if self.history.last() != Some(&input) {
             self.history.push(input.clone());
         }
+        // A command is about the program as it is on the left.
+        self.apply_writing(true);
         let first = self.gate == Gate::Welcome;
+        let opened = self.opened;
         self.dismiss_welcome();
         self.notice = None;
         self.push_log("cmd", input.trim().to_string(), None);
@@ -1642,16 +1732,17 @@ impl App {
         let fine = if input.trim().starts_with('/') {
             self.execute_command(input.trim())
         } else {
-            self.type_instruction(input.trim(), first && self.file_path.is_none())
+            self.type_instruction(input.trim(), first && !opened && self.file_path.is_none())
         };
         if !fine {
             // A mistake stays, so that it can be fixed.
             self.command_input = input;
         }
         // A question asked on the start screen leaves it there until it is
-        // answered.
-        if first && self.asked.is_some() {
+        // answered. So do the first-time pages.
+        if first && (self.asked.is_some() || self.intro.is_some()) {
             self.gate = Gate::Welcome;
+            self.opened = opened;
         }
     }
 
@@ -1667,7 +1758,7 @@ impl App {
         }
     }
 
-    /// Up and Down recall earlier input lines.
+    /// Ctrl+P and Ctrl+N recall earlier input lines.
     fn recall(&mut self, older: bool) {
         let last = self.history.len();
         let pos = match (self.history_pos, older) {
@@ -1700,8 +1791,6 @@ impl App {
             KeyCode::Down if count > 0 => self.command_sel = (self.command_sel + 1) % count,
             KeyCode::Tab if count > 0 => self.complete(self.command_sel, false),
             KeyCode::Enter if count > 0 => self.complete(self.command_sel, true),
-            KeyCode::Up if !self.naming => self.recall(true),
-            KeyCode::Down if !self.naming => self.recall(false),
             KeyCode::Enter => self.trigger(Act::Submit),
             KeyCode::Esc => self.trigger(Act::Cancel),
             KeyCode::Backspace => {
@@ -1716,7 +1805,59 @@ impl App {
 
     pub fn dismiss_welcome(&mut self) {
         self.gate = Gate::Done;
+        self.opened = true;
         self.popup_sel = 0;
+    }
+
+    // -- the first-time pages ------------------------------------------
+
+    /// Show the two pages. Without color there is nothing to choose on the
+    /// first one.
+    pub(super) fn start_intro(&mut self) {
+        let theme = self.prefs.theme;
+        let sel = INTRO_THEMES.iter().position(|(choice, _)| *choice == theme).unwrap_or(0);
+        self.intro = Some(Intro { page: if self.caps.color { 1 } else { 2 }, sel, theme });
+        self.launched = self.clock.now();
+    }
+
+    /// The pages are over, or skipped: never show them again by themselves.
+    fn end_intro(&mut self) {
+        if let Some(intro) = self.intro.take() {
+            self.prefs.theme = intro.theme;
+            self.prefs.welcome = true;
+            self.keep_prefs();
+        }
+    }
+
+    /// Mark a choice of page 1. The whole page takes its colors at once.
+    fn try_theme(&mut self, at: usize) {
+        let Some(intro) = &mut self.intro else { return };
+        intro.sel = at.min(INTRO_THEMES.len() - 1);
+        self.prefs.theme = INTRO_THEMES[intro.sel].0;
+        self.ask_background = self.prefs.theme == Theme::Auto && !self.background_known;
+    }
+
+    fn on_intro_key(&mut self, code: KeyCode) {
+        let Some(Intro { page, sel, .. }) = self.intro else { return };
+        match (code, page) {
+            (KeyCode::Up, 1) => self.try_theme(sel.saturating_sub(1)),
+            (KeyCode::Down, 1) => self.try_theme(sel + 1),
+            (KeyCode::Enter, 1) => {
+                self.try_theme(sel);
+                self.intro = Some(Intro { page: 2, sel, theme: self.prefs.theme });
+                self.keep_prefs();
+            }
+            (KeyCode::Left, 2) if self.caps.color => self.intro = self.intro.map(|intro| Intro { page: 1, ..intro }),
+            (KeyCode::Enter | KeyCode::Esc, _) => self.end_intro(),
+            (KeyCode::Char('/'), _) => {
+                self.end_intro();
+                // Unsaved work from last time is asked about first.
+                if self.asked.is_none() {
+                    self.trigger(Act::Browse);
+                }
+            }
+            _ => {}
+        }
     }
 
     // -- popups --------------------------------------------------------
@@ -1724,6 +1865,9 @@ impl App {
     /// The open popup. The start screen asks its question until something
     /// else is asked or typed.
     pub fn popup(&self) -> Option<Popup> {
+        if self.intro.is_some() {
+            return None;
+        }
         let start = self.gate == Gate::Welcome && self.command_input.is_empty() && !self.help_open;
         self.asked.or(start.then_some(Popup::Start))
     }
@@ -1756,6 +1900,7 @@ impl App {
         match popup {
             Popup::Start => {
                 let first = match &self.file_path {
+                    _ if self.opened => (format!("Continue {}", self.file_name), self.place()),
                     Some(_) => (format!("Step through {}", self.file_name), "from its first line".to_string()),
                     None => ("Step through an example".into(), "start here if you are new".into()),
                 };
@@ -1886,7 +2031,19 @@ impl App {
         }
     }
 
+    /// Where the program stands, for the start screen.
+    fn place(&self) -> String {
+        match self.snap.as_ref().map(|snap| snap.cycle) {
+            Some(0) => "from its first line".into(),
+            Some(cycle) => format!("at cycle {cycle}"),
+            None => "where you left it".into(),
+        }
+    }
+
     fn choose(&mut self, at: usize) {
+        if self.intro.is_some() {
+            return self.try_theme(at);
+        }
         let Some(popup) = self.popup() else { return };
         let Some((name, _)) = self.question(popup).choices.into_iter().nth(at) else { return };
         if popup == Popup::Start {
@@ -1985,9 +2142,10 @@ impl App {
         }
     }
 
-    /// True while the logo makes its one pass on the start screen.
+    /// True while the logo makes its one pass on the first screen.
     pub fn launching(&self) -> bool {
-        self.prefs.motion && self.gate == Gate::Welcome && logo::launching(self.clock.now().duration_since(self.launched))
+        let first = self.gate == Gate::Welcome || self.intro.is_some();
+        self.prefs.motion && first && logo::launching(self.clock.now().duration_since(self.launched))
     }
 
     /// How long the event loop may sleep before the next frame is needed.
@@ -2008,8 +2166,16 @@ impl App {
             }
             return;
         }
+        if self.intro.is_some() {
+            return self.on_intro_key(key.code);
+        }
         let typed = matches!(key.code, KeyCode::Char(c) if c != ' ');
+        // The mouse wheel can arrive as these, so they close nothing.
+        let moves = matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End);
         if self.help_open {
+            if moves {
+                return;
+            }
             self.help_open = false;
             if !typed || key.code == KeyCode::Char('?') {
                 return;
@@ -2028,14 +2194,14 @@ impl App {
                     let by = if key.code == KeyCode::Tab { 1 } else { langs.len() - 1 };
                     self.example_lang = Some(langs[(at + by) % langs.len()]);
                 }
-                // The start screen is not in the way: the other keys go on
-                // to the program behind it.
-                _ if popup == Popup::Start => {
-                    if matches!(key.code, KeyCode::Right | KeyCode::Tab | KeyCode::BackTab | KeyCode::Char(' ')) {
-                        self.dismiss_welcome();
-                    }
+                // The start screen is not in the way: these go on to the
+                // program behind it. No other key moves that unseen.
+                KeyCode::Right | KeyCode::Tab | KeyCode::BackTab | KeyCode::Char(' ') if popup == Popup::Start => {
+                    self.dismiss_welcome();
                     self.on_program_key(key);
                 }
+                _ if popup == Popup::Start && !typed => {}
+                _ if popup == Popup::Start => self.on_program_key(key),
                 // These hold work that could be lost, so they want an answer.
                 _ if matches!(popup, Popup::Save | Popup::Replace | Popup::Unsaved) => {}
                 _ if typed && !self.writing => {
@@ -2048,14 +2214,23 @@ impl App {
         }
         if self.naming || !self.command_input.is_empty() {
             self.on_input_key(key);
-        } else if self.writing {
-            self.on_writing_key(key);
         } else {
-            self.on_program_key(key);
+            match self.side() {
+                Side::Code => self.on_writing_key(key),
+                Side::Result => self.on_result_key(key),
+                Side::Stepping => self.on_program_key(key),
+            }
         }
     }
 
     fn on_control_key(&mut self, c: char) {
+        if self.intro.is_some() {
+            if c == 'c' {
+                self.end_intro();
+                self.leave(Leaving::Quit);
+            }
+            return;
+        }
         match c {
             // Pressed again at the question, it means it. The copy stays.
             'c' if self.asked == Some(Popup::Save) => {
@@ -2064,7 +2239,11 @@ impl App {
             }
             'c' => self.leave(Leaving::Quit),
             's' if self.asked.is_none() && self.gate == Gate::Done => self.save(),
-            'z' | 'y' if self.writing && self.popup().is_none() && !self.naming => {
+            'p' | 'n' if self.asked.is_none() && !self.help_open && !self.naming && self.side() != Side::Code => {
+                self.stop_running();
+                self.recall(c == 'p');
+            }
+            'z' | 'y' if self.typing() => {
                 if if c == 'z' { self.editor.undo() } else { self.editor.redo() } {
                     self.wrote();
                 }
@@ -2090,9 +2269,64 @@ impl App {
 
     // -- writing -------------------------------------------------------
 
-    /// Is the keyboard writing the program, with nothing in front of it?
+    /// The side the keyboard is on, or goes back to from a popup.
+    fn side(&self) -> Side {
+        match (self.on_result, self.writing) {
+            (true, _) => Side::Result,
+            (_, true) => Side::Code,
+            _ => Side::Stepping,
+        }
+    }
+
+    /// The side that has the keyboard now, with nothing in front of it.
+    pub fn keyboard(&self) -> Side {
+        let free = !self.naming && !self.help_open && self.command_input.is_empty() && self.intro.is_none() && self.popup().is_none();
+        if free { self.side() } else { Side::Stepping }
+    }
+
+    /// Is the keyboard writing the program?
     pub fn typing(&self) -> bool {
-        self.writing && !self.naming && !self.help_open && self.popup().is_none()
+        self.keyboard() == Side::Code
+    }
+
+    /// Is the right side the one to show when there is room for one?
+    pub fn on_result(&self) -> bool {
+        self.on_result
+    }
+
+    /// Is the text on the left another one than when the writing began?
+    fn rewritten(&self) -> bool {
+        self.visit.as_ref().is_some_and(|visit| visit.source != self.source)
+    }
+
+    /// Shift+Tab: from stepping to the code, then to the result and back.
+    fn switch_side(&mut self) {
+        let cycle = self.snap.as_ref().map_or(0, |snap| snap.cycle);
+        match self.side() {
+            Side::Stepping => self.write(None),
+            Side::Code => {
+                self.left_code_at = cycle;
+                // A change waits until it is run, or until Esc.
+                if !self.rewritten() {
+                    self.apply_writing(true);
+                }
+                self.on_result = true;
+            }
+            // The cursor is where it was, unless the program went on.
+            Side::Result if self.writing || self.left_code_at == cycle => self.open_editor(None),
+            Side::Result => self.write(None),
+        }
+    }
+
+    /// Can `/use` take what is open on the right? The RISC-V of a compiled
+    /// program is not a translation: it is what runs.
+    pub fn usable(&mut self) -> bool {
+        let View::Code(lang) = self.view else { return false };
+        lang != Lang::Asm
+            && matches!(
+                self.translation(lang),
+                Some(Ok(Translation { verdict: Verdict::Same | Verdict::Returns(_) | Verdict::Unchecked, .. }))
+            )
     }
 
     /// Are the translations of an earlier text than the one on the left?
@@ -2122,14 +2356,21 @@ impl App {
         self.clear_input();
         self.dismiss_welcome();
         self.notice = None;
+        self.on_result = false;
         if !self.writing {
             if self.editor.text() != self.source {
                 self.editor = Editor::new(&self.source);
             }
-            self.before_writing = self.source.clone();
+            self.visit = Some(Visit {
+                source: self.source.clone(),
+                xlen: self.xlen,
+                view: self.view,
+                code_scroll: self.code_scroll,
+                typed: false,
+                covered: false,
+            });
             self.writing = true;
             self.writing_langs = self.others();
-            self.pick_writing_view();
         }
         if let Some((line, col)) = at {
             self.editor.go_to(line, col);
@@ -2138,12 +2379,19 @@ impl App {
         self.follow_cursor();
     }
 
+    /// Open a view that is right for the text on the left. The one from
+    /// before the change comes back when the change is taken back.
     fn pick_writing_view(&mut self) {
-        let views = self.views();
-        if let (false, Some(first)) = (views.contains(&self.view), views.first()) {
+        let (views, rewritten) = (self.views(), self.rewritten());
+        let Some(visit) = &mut self.visit else { return };
+        if !rewritten && std::mem::take(&mut visit.covered) {
+            self.view = visit.view;
+            self.code_scroll = visit.code_scroll;
+        } else if let (false, Some(first)) = (views.contains(&self.view), views.first()) {
+            visit.covered = true;
             self.view = *first;
+            self.code_scroll = None;
         }
-        self.code_scroll = None;
     }
 
     /// The right side is about the cursor's line, but only while it is a
@@ -2151,37 +2399,83 @@ impl App {
     fn follow_cursor(&mut self) {
         if self.good.as_ref() == Some(&self.source) {
             self.shown_line = self.editor.cursor().0;
-            self.code_scroll = None;
+            // Only this view is about one line. Another one stays put.
+            if self.shown_part().is_some() {
+                self.code_scroll = None;
+            }
         }
     }
 
-    /// Esc: load what was written, at cycle 0.
+    /// Esc on either side: back to stepping. A change is used, from cycle 0.
     fn stop_writing(&mut self) {
-        self.writing = false;
-        if self.before_writing != self.source {
-            let lines = |text: &str| text.lines().count();
-            if lines(&self.before_writing) != lines(&self.source) {
-                self.breakpoints.clear();
-            }
-            self.earlier.push(Earlier {
-                source: std::mem::take(&mut self.before_writing),
-                lang: self.lang,
-                file_name: self.file_name.clone(),
-                file_path: self.file_path.clone(),
-                xlen: self.xlen,
-                saved: self.saved.clone(),
-                typed: std::mem::take(&mut self.typed),
-            });
+        self.notice = None;
+        let changed = self.apply_writing(self.on_result);
+        self.on_result = false;
+        if changed && self.errors.is_empty() {
+            self.say("Your change is in. Press Enter to run it from the start.", "plain");
         }
-        self.view = home_view(self.lang);
+    }
+
+    /// The writing is over. A program that is the same goes on where it was.
+    /// One that changed is loaded at cycle 0: true. `stay` keeps the view.
+    fn apply_writing(&mut self, stay: bool) -> bool {
+        if !self.writing {
+            return false;
+        }
+        let changed = self.rewritten();
+        if !changed && self.visit.as_ref().is_some_and(|visit| visit.typed) {
+            // What runs was made from the text in between.
+            self.check();
+        }
+        self.writing = false;
+        self.check_due = None;
+        let Some(visit) = self.visit.take() else { return false };
+        if !changed && !stay && visit.covered {
+            self.view = visit.view;
+        }
+        let view = self.view;
+        if !changed {
+            if view == visit.view {
+                self.code_scroll = visit.code_scroll;
+            }
+            self.keep_tab();
+            return false;
+        }
+        let lines = |text: &str| text.lines().count();
+        if lines(&visit.source) != lines(&self.source) {
+            self.breakpoints.clear();
+        }
+        self.earlier.push(Earlier {
+            source: visit.source,
+            lang: self.lang,
+            file_name: self.file_name.clone(),
+            file_path: self.file_path.clone(),
+            xlen: visit.xlen,
+            saved: self.saved.clone(),
+            typed: std::mem::take(&mut self.typed),
+        });
         self.view_before_output = None;
-        self.picked = false;
+        self.picked = stay && self.picked;
+        self.view = if stay { view } else { home_view(self.lang) };
         self.assemble();
+        self.keep_tab();
+        true
+    }
+
+    /// A language that was opened while writing keeps its tab.
+    fn keep_tab(&mut self) {
+        if let (View::Code(lang), false) = (self.view, self.views().contains(&self.view)) {
+            self.added.push(lang);
+        }
     }
 
     /// The text changed: use it, and translate it when the typing stops.
     fn wrote(&mut self) {
         self.source = self.editor.text();
+        if let Some(visit) = &mut self.visit {
+            visit.typed = true;
+        }
+        self.pick_writing_view();
         self.check_due = Some(Instant::now() + TRANSLATE_AFTER);
         self.src_scroll = None;
         self.follow_cursor();
@@ -2194,6 +2488,10 @@ impl App {
         self.check_due = None;
         if !self.writing {
             return;
+        }
+        // The text in between may have asked for 64 bits.
+        if let Some(visit) = self.visit.as_ref().filter(|visit| visit.source == self.source) {
+            self.xlen = visit.xlen;
         }
         match self.make() {
             Ok((built, made)) => {
@@ -2211,7 +2509,15 @@ impl App {
 
     /// What the right side shows while writing.
     fn about_writing(&self) -> String {
-        let View::Code(to) = self.view else { return "Write the program here.".into() };
+        if self.on_result {
+            return "Your change is not running yet. Press Enter to run it from the start.".into();
+        }
+        let View::Code(to) = self.view else {
+            return match &self.snap {
+                Some(snap) if snap.cycle > 0 => format!("Change the program here. Press Esc to go back to cycle {}.", snap.cycle),
+                _ => "Write the program here.".into(),
+            };
+        };
         let (to, line) = (to.name(), self.shown_line);
         match self.shown_part() {
             Some(true) => format!("It works. The right side shows line {line} in {to}, and changes as you type."),
@@ -2223,7 +2529,7 @@ impl App {
     /// Does the right side show only the cursor's line, and is there any
     /// RISC-V for it? `None` when it shows the whole program.
     pub fn shown_part(&self) -> Option<bool> {
-        let part = self.writing && self.view == View::Code(Lang::Asm);
+        let part = self.writing && !self.on_result && self.view == View::Code(Lang::Asm);
         part.then(|| self.built.lines.contains(&Some(self.shown_line)))
     }
 
@@ -2234,7 +2540,7 @@ impl App {
         match key.code {
             KeyCode::Esc => return self.stop_writing(),
             KeyCode::Tab => return self.turn_view(false),
-            KeyCode::BackTab => return self.turn_view(true),
+            KeyCode::BackTab => return self.switch_side(),
             KeyCode::Char(c) => self.editor.type_char(c),
             KeyCode::Enter => self.editor.enter(),
             KeyCode::Backspace => self.editor.backspace(),
@@ -2269,7 +2575,8 @@ impl App {
             return;
         }
         self.help_open = false;
-        if self.writing && self.asked.is_none() {
+        self.end_intro();
+        if self.side() == Side::Code && self.asked.is_none() {
             // A whole program takes the place of the one to start from.
             let fresh = self.source == code::starter(self.lang) && many && code::whole_program(text);
             let guess = code::guess(text);
@@ -2455,6 +2762,7 @@ impl App {
                 self.load_example(0, None);
                 self.launched = self.clock.now();
                 self.gate = Gate::Welcome;
+                self.opened = false;
             }
             Leaving::File { path, shown, run } => self.open_file(path, &shown, run),
             Leaving::New(lang) => {
@@ -2464,6 +2772,11 @@ impl App {
                 // On the line with the 5, ready to change it.
                 let line = text.lines().position(|line| line.contains(" 5")).map_or(1, |at| at + 1);
                 self.write(Some((line, usize::MAX)));
+                // Beside a new program is what it becomes in another language.
+                if let (Some(first), Some(visit), View::Registers) = (self.writing_langs.first(), &mut self.visit, self.view) {
+                    visit.covered = true;
+                    self.view = View::Code(*first);
+                }
             }
             Leaving::Paste(text) => match code::guess(&text) {
                 Some(lang) => {
@@ -2634,13 +2947,14 @@ impl App {
         match key.code {
             KeyCode::Enter => self.trigger(Act::Step),
             KeyCode::Right => self.trigger(Act::Cycle),
-            KeyCode::BackTab => self.turn_view(true),
+            KeyCode::BackTab => self.switch_side(),
             KeyCode::Left => self.trigger(Act::Back),
             KeyCode::Char(' ') => self.trigger(Act::RunPause),
             KeyCode::Tab => self.trigger(Act::NextView),
             KeyCode::Char('?') => self.trigger(Act::Help),
             KeyCode::Char(character) => self.type_char(character),
-            KeyCode::Up => self.recall(true),
+            KeyCode::Up => self.scroll_view(-1),
+            KeyCode::Down => self.scroll_view(1),
             KeyCode::PageUp => self.scroll_view(-(self.rect_view.height.max(2) as isize - 1)),
             KeyCode::PageDown => self.scroll_view(self.rect_view.height.max(2) as isize - 1),
             KeyCode::Esc => self.notice = None,
@@ -2648,13 +2962,45 @@ impl App {
         }
     }
 
+    /// Keys on the right side, with the input line empty.
+    fn on_result_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => self.trigger(Act::StopWriting),
+            KeyCode::Left => self.turn_view(true),
+            KeyCode::Right => self.turn_view(false),
+            KeyCode::Home => self.scroll_to_end(false),
+            KeyCode::End => self.scroll_to_end(true),
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                self.apply_writing(true);
+                self.on_program_key(key);
+            }
+            _ => self.on_program_key(key),
+        }
+    }
+
+    /// What can be clicked now. Outside of a popup nothing can: it closes
+    /// with Esc, or with a choice.
     fn hit_at(&self, x: u16, y: u16) -> Option<Act> {
+        let inside = |act: &Act| match act {
+            Act::Choice(_) | Act::Opens(_) | Act::Cancel => self.popup().is_some(),
+            _ => false,
+        };
+        let listed = |act: &Act| matches!(act, Act::Command(_) | Act::Submit | Act::Cancel);
         let pos = Position { x, y };
         self.hits
             .iter()
             .rev() // overlays are pushed last and win
             .find(|h| h.rect.contains(pos))
             .map(|h| h.act)
+            .filter(|act| {
+                if self.help_open {
+                    *act == Act::Help
+                } else if self.popup().is_some() {
+                    inside(act)
+                } else {
+                    self.suggestions().is_empty() || listed(act)
+                }
+            })
     }
 
     pub fn on_mouse(&mut self, me: MouseEvent) {
@@ -2663,7 +3009,7 @@ impl App {
             MouseEventKind::Moved => self.hover = hit,
             MouseEventKind::Down(MouseButton::Left) => {
                 self.pressed = hit;
-                if self.pressed == Some(Act::Edit) && self.asked.is_none() && !self.help_open {
+                if self.pressed == Some(Act::Edit) {
                     // The cursor goes where the button went down.
                     let (top, left, x) = self.source_view;
                     let row = usize::from(me.row.saturating_sub(self.rect_source.y));
@@ -2674,14 +3020,6 @@ impl App {
                     if !self.naming {
                         self.write(Some((line, col)));
                     }
-                    return;
-                }
-                // A click anywhere else closes what is open over the program.
-                if self.help_open || (self.asked.is_some() && !matches!(hit, Some(Act::Choice(_) | Act::Opens(_)))) {
-                    self.help_open = false;
-                    self.leaving = None;
-                    self.close_popup();
-                    self.pressed = None;
                 }
             }
             MouseEventKind::Up(MouseButton::Left) => {
@@ -2707,8 +3045,34 @@ impl App {
                 self.mem_addr = self.mem_addr.saturating_add_signed(rows as i64 * 4);
             }
             View::Log => self.log_scroll = self.log_scroll.saturating_add_signed(-rows),
-            // The renderer keeps this inside the text.
-            View::Code(_) | View::Output => self.code_scroll = Some(self.code_scroll.unwrap_or(0).saturating_add_signed(rows)),
+            // On from what is in sight, also when that followed the program.
+            View::Code(_) | View::Output => {
+                let (top, last) = self.code_rows;
+                self.code_scroll = Some(self.code_scroll.unwrap_or(top).saturating_add_signed(rows).min(last));
+            }
+        }
+    }
+
+    /// Home and End: the first rows of the view on the right, or the last.
+    fn scroll_to_end(&mut self, end: bool) {
+        match self.view {
+            View::Registers => {
+                self.follow_register = None;
+                self.register_row = if end { self.register_last_row } else { 0 };
+            }
+            View::Memory => {
+                // Of the part that is in sight: the stack, or the data.
+                let (first, after) = if self.mem_addr >= sim_engine::STACK_LIMIT.into() {
+                    (STACK_VIEW, 0x8000_0000)
+                } else {
+                    (DATA_BASE, DATA_BASE + u64::from(sim_engine::DATA_SIZE))
+                };
+                self.mem_follow = false;
+                self.mem_addr = if end { after - u64::from(self.rect_view.height.max(1)) * 4 } else { first };
+            }
+            // The log is counted from its end, and the renderer keeps it inside.
+            View::Log => self.log_scroll = if end { 0 } else { usize::MAX },
+            View::Code(_) | View::Output => self.code_scroll = Some(if end { self.code_rows.1 } else { 0 }),
         }
     }
 
@@ -2717,7 +3081,7 @@ impl App {
         if self.rect_view.contains(pos) {
             self.scroll_view(rows);
         } else if self.rect_source.contains(pos) {
-            self.src_scroll = Some(self.src_scroll.unwrap_or(0).saturating_add_signed(rows));
+            self.src_scroll = Some(self.src_scroll.unwrap_or(self.source_view.0).saturating_add_signed(rows));
         }
     }
 
@@ -2781,6 +3145,7 @@ impl App {
             Act::Choice(at) => self.choose(at),
             Act::Opens(lang) => self.example_lang = Some(lang),
             Act::Help => self.help_open = !self.help_open,
+            Act::Key(code) => self.on_key(KeyEvent::new(code, KeyModifiers::NONE)),
         }
     }
 }
