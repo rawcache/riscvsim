@@ -19,6 +19,6 @@
     addi works out 5 + 3. t0 comes straight from the instruction ahead, so it
     does not have to wait.
  ──────────────────────────────────────────────────────────────────────────────
-  ❯   Type an instruction, or / for commands
+  ❯   Type an instruction, or / for commands             /copy   /home   /keys
  ──────────────────────────────────────────────────────────────────────────────
   Enter step   ← back   Space play   Shift+Tab edit   Tab next view   / commands

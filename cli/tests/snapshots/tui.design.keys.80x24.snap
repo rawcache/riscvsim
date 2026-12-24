@@ -11,14 +11,14 @@
  │  /use        edit the translation     /theme      dark or light colors     │
  │  /undo       take back a change       /motion     turn movement on or off  │
  │  /unsaved    open your unsaved work   /mouse      click, or select text    │
- │  /copy       copy the program         /serve      open it in a browser     │
- │  /language   what it is read as       /welcome    the first pages again    │
- │  /break      pause before a line      /version    the installed version    │
- │  /registers  show the registers       /doctor     check the installation   │
- │  /memory     show memory              /quit       leave riscvsim           │
- │  /log        what has finished so far                                      │
- │  Type / for /examples /new /open /to /finish /restart /speed /home /keys   │
- │  Select text with the mouse, or type /copy.                                │
+ │  /language   what it is read as       /serve      open it in a browser     │
+ │  /break      pause before a line      /welcome    the first pages again    │
+ │  /registers  show the registers       /version    the installed version    │
+ │  /memory     show memory              /doctor     check the installation   │
+ │  /log        what has finished so far /quit       leave riscvsim           │
+ │  Type / for /examples /new /open /to /finish /restart /speed /copy /home   │
+ │  /keys                                                                     │
+ │  Dragging selects both sides. /copy takes only your code.                  │
  ╰────────────────────────────────────────────────────────────────────────────╯
 
   Esc close

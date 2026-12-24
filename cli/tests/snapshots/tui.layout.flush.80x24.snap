@@ -19,6 +19,6 @@
     The processor guessed the branch wrong, so it drops one instruction and
     fetches the right one.
  ──────────────────────────────────────────────────────────────────────────────
-  ❯   Type an instruction, or / for commands
+  ❯   Type an instruction, or / for commands             /copy   /home   /keys
  ──────────────────────────────────────────────────────────────────────────────
   Enter step   ← back   Space play   Shift+Tab edit   Tab next view   / commands

@@ -10,6 +10,16 @@ draft release, builds `riscvsim` for macOS (arm64, x86_64) and Linux
 checksum-verifying `install.sh`, then publishes the release. It fails
 instead of replacing an existing release or asset.
 
+## [0.4.2] - 2026-12-24
+
+### Added
+- The input line in the terminal app shows `/copy`, `/home` and `/keys` at its
+  right end until you type. `/copy` is also in the list that `/` opens.
+
+### Changed
+- The keys page says that dragging selects both sides at once, and that
+  `/copy` takes only your code.
+
 ## [0.4.1] - 2026-12-23
 
 ### Added

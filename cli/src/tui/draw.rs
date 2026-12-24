@@ -1366,7 +1366,9 @@ fn draw_input(f: &mut Frame, app: &App, th: &Th, y: u16) {
     if app.typing() {
         let line = vec![
             Span::styled(th.sym("❯ ", "> "), th.fg(SOFT)),
-            Span::styled("  Press Esc to come back here", th.fg(SOFT)),
+            Span::styled("  Press Esc to come back here, then ", th.fg(SOFT)),
+            Span::styled("/copy", th.plain()),
+            Span::styled(" your code", th.fg(SOFT)),
         ];
         put(f, 2, y + 1, width - 3, Line::from(line));
         return;
@@ -1387,7 +1389,33 @@ fn draw_input(f: &mut Frame, app: &App, th: &Th, y: u16) {
         Span::styled(" ", Style::new().add_modifier(Modifier::REVERSED)),
         Span::styled(format!(" {hint}"), th.fg(SOFT)),
     ]);
+    let used = line.width() as u16;
     put(f, 2, y + 1, width - 3, line);
+    if !active {
+        draw_quick_commands(f, app, th, y + 1, 2 + used);
+    }
+}
+
+/// A few commands worth knowing, at the right end of the empty input line.
+/// They go when the person types, and when there is no room after `used`.
+fn draw_quick_commands(f: &mut Frame, app: &App, th: &Th, y: u16, used: u16) {
+    let copy = if app.keyboard() == Side::Result { ("/copy right", "") } else { ("/copy", " your code") };
+    let commands = [copy, ("/home", " start screen"), ("/keys", " all keys")];
+    let line = |words: bool| {
+        let mut spans = Vec::new();
+        for (name, what) in commands {
+            spans.push(Span::raw(if spans.is_empty() { "" } else { "   " }));
+            spans.push(Span::styled(name, th.plain()));
+            spans.push(Span::styled(if words { what } else { "" }, th.fg(SOFT)));
+        }
+        Line::from(spans)
+    };
+    let end = f.area().width - 2;
+    let fits = [line(true), line(false)].into_iter().find(|line| used + 4 + line.width() as u16 <= end);
+    if let Some(line) = fits {
+        let width = line.width() as u16;
+        put(f, end - width, y, width, line);
+    }
 }
 
 fn key_style(app: &App, th: &Th, act: Act) -> Style {
@@ -1703,7 +1731,7 @@ fn key_lines(th: &Th, side: bool, tight: bool) -> Vec<(&'static str, &'static st
 }
 
 /// How to copy, when the mouse selects text and when riscvsim uses it.
-const COPYING: &str = "Select text with the mouse, or type /copy.";
+const COPYING: &str = "Dragging selects both sides. /copy takes only your code.";
 const COPYING_WITH_CLICKS: &str = "Hold Shift, Option or Fn to select text, or type /copy.";
 
 /// The keys, and the commands the panel leaves out. Returns its first row.
@@ -2933,7 +2961,7 @@ mod tests {
             assert!(shot.contains(" Keys ") && shot.contains("Type / for /examples"), "{shot}");
             assert!(shot.contains("Ctrl+U") && shot.contains("Ctrl+W"), "{shot}");
             assert!(shot.contains("Ctrl+P") && shot.contains("Ctrl+N") && !shot.contains("view before"), "{shot}");
-            assert!(flat(&shot).contains("Select text with the mouse, or type /copy."), "{shot}");
+            assert!(flat(&shot).contains("Dragging selects both sides. /copy takes only your code."), "{shot}");
             press(&mut app, KeyCode::Enter);
             assert!(!app.help_open, "any key closes help");
             assert_eq!(app.snap.as_ref().unwrap().cycle, 0, "and only closes it");
@@ -3125,7 +3153,7 @@ mod tests {
         use crate::tui::commands::OLD_NAMES;
         assert!(COMMANDS.iter().chain(MORE).all(|c| !OLD_NAMES.contains(&c.name)));
         let listed: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
-        assert_eq!(listed, ["examples", "new", "open", "to", "finish", "restart", "speed", "home", "keys"]);
+        assert_eq!(listed, ["examples", "new", "open", "to", "finish", "restart", "speed", "copy", "home", "keys"]);
         let mut app = ready_app();
         type_line(&mut app, "/step");
         assert_eq!(app.snap.as_ref().unwrap().cycle, 1);
@@ -4023,6 +4051,30 @@ mod tests {
     }
 
     #[test]
+    fn the_input_line_shows_a_few_commands_until_something_is_typed() {
+        let mut app = sample_app(true);
+        app.dismiss_welcome();
+        let line = |app: &mut App, width: u16| {
+            let screen = render(app, width, 29);
+            screen.lines().find(|line| line.starts_with("  ❯ ")).unwrap().trim_end().to_string()
+        };
+        assert!(line(&mut app, 120).ends_with("/copy your code   /home start screen   /keys all keys"));
+        assert!(line(&mut app, 80).ends_with("/copy   /home   /keys"));
+        assert!(line(&mut app, 60).ends_with("or / for commands"));
+        // Every one of them is a command.
+        for name in ["copy", "home", "keys"] {
+            assert!(COMMANDS.iter().chain(MORE).any(|command| command.name == name), "{name}");
+        }
+        press(&mut app, KeyCode::BackTab);
+        assert!(line(&mut app, 120).ends_with("Press Esc to come back here, then /copy your code"));
+        press(&mut app, KeyCode::BackTab);
+        assert!(line(&mut app, 120).contains("/copy right   /home start screen"));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('a'));
+        assert!(!line(&mut app, 120).contains("/home"));
+    }
+
+    #[test]
     fn the_first_time_pages_are_shown_once() {
         let folder = folder("welcome");
         let file = folder.join("riscvsim").join("tui-settings");
@@ -4588,7 +4640,7 @@ mod tests {
     #[test]
     fn the_menu_finds_commands_by_name_and_by_what_they_do() {
         let find = |typed: &str| crate::tui::commands::matching(typed).iter().map(|c| c.name).collect::<Vec<_>>();
-        assert_eq!(find("").len(), 9);
+        assert_eq!(find("").len(), 10);
         assert_eq!(find("fast"), ["speed"]);
         assert_eq!(find("answer"), ["finish"]);
         assert_eq!(find("re")[0], "restart");

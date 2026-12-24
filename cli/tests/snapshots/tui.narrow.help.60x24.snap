@@ -1,7 +1,6 @@
- add-forward.s   ready
- ╭─ RISC-V ───────────────────────────────────────────────╮
- │    2  addi t0, zero, 5                                 │
- ╰────────────────────────────────────────────────────────╯
+            add-forward.s
+
+
  ╭─ Keys ─────────────────────────────────────────────────╮
  │  Enter      step, next line Esc        close, or done  │
  │  ← →        one cycle       Ctrl+S     save            │
@@ -13,12 +12,13 @@
  │  Home End   go to the ends  Ctrl+W     delete word     │
  │  /          commands        Ctrl+C     quit            │
  │  ?          this page                                  │
- │  Also /edit /use /undo /unsaved /copy /language /break │
+ │  Also /edit /use /undo /unsaved /language /break       │
  │  /registers /memory /log /hex /theme /motion /mouse    │
  │  /serve /welcome /version /doctor /quit                │
  │  Type / for /examples /new /open /to /finish /restart  │
- │  /speed /home /keys                                    │
- │  Select text with the mouse, or type /copy.            │
+ │  /speed /copy /home /keys                              │
+ │  Dragging selects both sides. /copy takes only your    │
+ │  code.                                                 │
  ╰────────────────────────────────────────────────────────╯
 
   Esc close

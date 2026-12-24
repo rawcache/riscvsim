@@ -110,6 +110,11 @@ impl Th {
         Style::new().fg(Color::Reset).add_modifier(Modifier::BOLD)
     }
 
+    /// The terminal's own text color, set for the same reason as in `strong`.
+    pub fn plain(&self) -> Style {
+        Style::new().fg(Color::Reset)
+    }
+
     /// An open tab or a popup's title. Without color it is shown in reverse.
     pub fn tab(&self) -> Style {
         if self.color { self.strong().patch(self.bg(LABEL)) } else { self.label(LABEL) }

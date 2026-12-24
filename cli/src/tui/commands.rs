@@ -24,6 +24,7 @@ pub const COMMANDS: &[Command] = &[
     command("finish", "jump to the answer"),
     command("restart", "go back to the start"),
     with("speed", "slow, normal or fast", "slow, normal or fast"),
+    with("copy", "copy your code", "nothing, or right"),
     command("home", "back to the start screen"),
     command("keys", "every key on one page"),
 ];
@@ -34,7 +35,6 @@ pub const MORE: &[Command] = &[
     command("use", "edit the translation"),
     command("undo", "take back a change"),
     command("unsaved", "open your unsaved work"),
-    with("copy", "copy the program", "nothing, or right"),
     with("language", "what it is read as", "c, cpp, rust or asm"),
     with("break", "pause before a line", "a line number, for example 4"),
     command("registers", "show the registers"),
